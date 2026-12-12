@@ -1,3 +1,4 @@
+/** 日间、夜间和跟随系统模式；同步本地偏好、页面配色与 Android 系统栏。 */
 (() => {
   const key = 'shiti:appearance';
   const choices = ['system', 'light', 'dark'];

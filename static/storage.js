@@ -1,7 +1,9 @@
-/** Persistent, local-only question banks and practice progress. */
+/**
+ * 手机本地题库与学习记录：优先使用 IndexedDB，必要时回退到 localStorage。
+ * 保存、重命名和删除均在本机完成；重命名保留题目 ID 和关联学习记录。
+ */
 
-// Electron's preload supplies native disk storage. Keep this browser-only
-// implementation available when index.html is opened directly in a browser.
+// Android WebView 使用本实现；若宿主已提供 StudyStorage，则保留宿主实现。
 if (!window.StudyStorage) {
 
 const DATABASE_NAME = "shuati-local-v1";

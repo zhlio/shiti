@@ -1,3 +1,7 @@
+/**
+ * 拾题交互入口：练习、背题、考试、分组答题卡与应用内弹窗。
+ * 通过 StudyStorage 保存学习记录，导入文档交由 QuestionImporter 解析。
+ */
 const app = document.getElementById('app');
 const toastRoot = document.getElementById('toast-root');
 const dialogRoot = document.getElementById('dialog-root');
