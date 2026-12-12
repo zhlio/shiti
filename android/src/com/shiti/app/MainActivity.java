@@ -2,6 +2,8 @@ package com.shiti.app;
 
 import android.app.Activity;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.pm.ProviderInfo;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
@@ -9,6 +11,7 @@ import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Process;
 import android.view.View;
 import android.webkit.ValueCallback;
 import android.webkit.JavascriptInterface;
@@ -65,10 +68,8 @@ public final class MainActivity extends Activity {
         webView.addJavascriptInterface(new AppearanceBridge(), "ShitiAppearance");
         webView.setWebViewClient(new AppWebViewClient());
         webView.setWebChromeClient(new AppWebChromeClient());
-        if (savedInstanceState == null) {
+        if (savedInstanceState == null || webView.restoreState(savedInstanceState) == null) {
             webView.loadUrl(START_URL);
-        } else {
-            webView.restoreState(savedInstanceState);
         }
     }
 
@@ -200,10 +201,32 @@ public final class MainActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == FILE_REQUEST_CODE && pendingFileSelection != null) {
-            Uri[] result = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
-            pendingFileSelection.onReceiveValue(result);
+            ValueCallback<Uri[]> callback = pendingFileSelection;
             pendingFileSelection = null;
+            Uri[] result = null;
+            try {
+                Uri[] selected = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+                if (selected != null && selected.length == 1 && canImportDocument(selected[0])) {
+                    result = selected;
+                } else if (resultCode == RESULT_OK) {
+                    Toast.makeText(this, "无法读取所选文件，请重新选择 DOCX 或 PDF", Toast.LENGTH_SHORT).show();
+                }
+            } catch (RuntimeException error) {
+                // A third-party picker/provider can return malformed or inaccessible data.
+                Toast.makeText(this, "无法读取所选文件，请重新选择 DOCX 或 PDF", Toast.LENGTH_SHORT).show();
+            }
+            callback.onReceiveValue(result);
         }
+    }
+
+    private boolean canImportDocument(Uri uri) {
+        if (uri == null || !DocumentSelectionPolicy.isContentDocument(uri.toString())) return false;
+        ProviderInfo provider = getPackageManager().resolveContentProvider(DocumentSelectionPolicy.providerAuthority(uri.toString()), 0);
+        if (provider == null || provider.applicationInfo == null) return false;
+        boolean readGranted = checkUriPermission(uri, Process.myPid(), Process.myUid(),
+            Intent.FLAG_GRANT_READ_URI_PERMISSION) == PackageManager.PERMISSION_GRANTED;
+        return DocumentSelectionPolicy.isAllowed(uri.toString(), provider.applicationInfo.uid,
+            Process.myUid(), readGranted);
     }
 
     private static boolean isAppResource(Uri uri) {
@@ -294,5 +317,45 @@ public final class MainActivity extends Activity {
                 return false;
             }
         }
+    }
+}
+
+/** Policy shared by the document-picker callback and the host-side security checks. */
+final class DocumentSelectionPolicy {
+    private DocumentSelectionPolicy() {}
+
+    static String providerAuthority(String value) {
+        if (value == null) return null;
+        try {
+            java.net.URI uri = new java.net.URI(value);
+            if (!"content".equals(uri.getScheme()) || uri.getRawAuthority() == null
+                || uri.getPath() == null || uri.getPath().isEmpty()) return null;
+            String authority = uri.getRawAuthority();
+            if (authority.indexOf('%') >= 0) return null;
+            int separator = authority.indexOf('@');
+            if (separator >= 0) {
+                // Android uses numeric userId@authority for work-profile documents.
+                String userId = authority.substring(0, separator);
+                if (userId.isEmpty()) return null;
+                for (int index = 0; index < userId.length(); index++) {
+                    if (userId.charAt(index) < '0' || userId.charAt(index) > '9') return null;
+                }
+                Integer.parseInt(userId);
+                authority = authority.substring(separator + 1);
+            }
+            return authority.isEmpty() || authority.indexOf('@') >= 0 ? null : authority;
+        } catch (java.net.URISyntaxException error) {
+            return null;
+        } catch (NumberFormatException error) {
+            return null;
+        }
+    }
+
+    static boolean isContentDocument(String value) {
+        return providerAuthority(value) != null;
+    }
+
+    static boolean isAllowed(String uri, int providerUid, int appUid, boolean readGranted) {
+        return isContentDocument(uri) && readGranted && providerUid >= 0 && providerUid != appUid;
     }
 }

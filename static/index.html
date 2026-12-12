@@ -2,6 +2,7 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#f6f8fc" />
     <meta name="description" content="拾题是一款在手机本地运行的刷题应用，支持练习、背题和模拟考试。" />
@@ -15,7 +16,6 @@
     <div id="toast-root" aria-live="assertive"></div>
     <script src="vendor/jszip.min.js" defer></script>
     <script src="vendor/pdf.min.js" defer></script>
-    <script src="vendor/pdf.worker.min.js" defer></script>
     <script src="storage.js" defer></script>
     <script src="importer.js" defer></script>
     <script src="builtin-test-bank.js" defer></script>

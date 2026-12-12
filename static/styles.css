@@ -259,3 +259,15 @@ input,textarea,[contenteditable="true"]{-webkit-user-select:text;user-select:tex
 /* The import guide is the sole read-only text area that permits copying. */
 .import-copy-content,.import-copy-content *{-webkit-user-select:text;user-select:text;-webkit-touch-callout:default}
 .import-copy-hint{margin:14px 0 0;padding:10px 12px;border:1px solid var(--ui-border);border-radius:10px;background:var(--ui-icon-bg);color:var(--ui-accent);text-align:left;font-size:12px;line-height:1.7}
+
+/* Imported URLs and identifiers must wrap without widening a phone viewport. */
+.question-title h2,.option-text,.analysis-text{min-width:0;overflow-wrap:anywhere;word-break:break-word}
+.setup-form-head>div{min-width:0;flex:1}
+.setup-form-icon{flex-shrink:0}
+.setup-form,.field-row label,.field-row input{min-width:0}
+.field-row{grid-template-columns:repeat(2,minmax(0,1fr))}
+
+/* Keep the file-picker panel usable above a keyboard and on landscape phones. */
+.modal-backdrop{overflow-y:auto;overscroll-behavior:contain}
+.import-modal{max-height:calc(100vh - 40px);max-height:calc(100dvh - 40px);overflow-y:auto;overscroll-behavior:contain}
+.modal-close{width:44px;height:44px;top:16px;right:16px}
