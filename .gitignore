@@ -1,14 +1,18 @@
+# Python 与测试缓存
 __pycache__/
 *.py[cod]
 .venv/
 data/
 .pytest_cache/
+# 前端依赖
 node_modules/
+# 本机构建产物与签名文件
 android/debug.keystore
 android/build/
 *.apk
 *.apk.idsig
 *.keystore
 *.jks
+# 用户导入文档
 *.docx
 *.pdf
