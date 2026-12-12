@@ -72,6 +72,26 @@ async function run() {
   assert.equal((await storage.getBank(first.id)).title, '新题库');
   assert.equal((await storage.listBanks()).length, 2);
   assert.equal((await storage.renameBank(first.id, '题'.repeat(100))).title.length, 100);
+  // Storage IDs must not resolve inherited properties or invoke prototype setters.
+  assert.equal(await storage.getBank('__proto__'), null);
+  assert.equal(await storage.getBank('constructor'), null);
+  for (const id of ['__proto__', 'constructor', 'toString']) {
+    const reserved = await storage.saveBank({ ...firstBefore, id, title: '保留字测试' });
+    await storage.saveProgress(id, { answers: { one: { correct: false } } });
+    storage = openStorage();
+    assert.equal((await storage.getBank(id)).id, id);
+    assert.ok((await storage.listBanks()).some(bank => bank.id === id));
+    await storage.renameBank(id, '重命名保留字测试');
+    assert.deepEqual(plain(await storage.getProgress(id)), { answers: { one: { correct: false } } });
+    await storage.deleteBank(id);
+    assert.equal(await storage.getBank(id), null);
+    assert.equal(await storage.getProgress(id), null);
+  }
+  await storage.deleteBank(first.id);
+  assert.equal(await storage.getBank(first.id), null);
+  assert.equal(await storage.getProgress(first.id), null);
+  assert.deepEqual(plain(await storage.getBank(second.id)), secondBefore,
+    'deleting one bank preserves another bank and its questions');
   console.log('storage fallback rename: OK (IndexedDB path not exercised)');
 }
 

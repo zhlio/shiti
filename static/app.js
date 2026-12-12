@@ -83,6 +83,7 @@ const state = {
   importOpen: false, importFile: null, importing: false, loading: true,
   examSettings: { singleCount: 20, singleScore: 2, multipleCount: 10, multipleScore: 3, judgmentCount: 5, judgmentScore: 2, shuffleOptions: false },
   randomSettings: { singleCount: 10, multipleCount: 5, judgmentCount: 5, shuffleOptions: false },
+  examDraft: null, randomDraft: null,
   sessionStartedAt: 0, examResult: null, reviewIndex: 0, sideOpen: false,
   questionMapOpen: false, visited: [], attempted: [],
   dialog: null, deletingBankId: null,
@@ -144,10 +145,26 @@ function archiveStats() {
     attempts, accuracy: attempts ? Math.round(correct / attempts * 100) : 0 };
 }
 let progressWrite = Promise.resolve();
+const pendingProgress = new Map();
+async function writeProgressSnapshot(id, snapshot) {
+  await window.StudyStorage.saveProgress(id, snapshot);
+  if (pendingProgress.get(id) === snapshot) pendingProgress.delete(id);
+}
+async function flushProgress() {
+  await progressWrite.catch(() => {});
+  if (!pendingProgress.size) return;
+  // Keep the last unsaved snapshot after transient storage failures, then
+  // retry before switching banks instead of reading stale disk records.
+  progressWrite = progressWrite.catch(() => {}).then(async () => {
+    for (const [id, snapshot] of [...pendingProgress]) await writeProgressSnapshot(id, snapshot);
+  });
+  await progressWrite;
+}
 function saveProgress(p) {
   state.progress = p;
   const id = state.bank.id, snapshot = cloneStudyData(p);
-  progressWrite = progressWrite.catch(() => {}).then(() => window.StudyStorage.saveProgress(id, snapshot));
+  pendingProgress.set(id, snapshot);
+  progressWrite = progressWrite.catch(() => {}).then(() => writeProgressSnapshot(id, snapshot));
   progressWrite.catch(err => toast(`保存进度失败：${err.message}`, 'error'));
   document.querySelectorAll('[data-wrong-count]').forEach(el => { el.textContent = Object.keys(p.wrongArchive).length; });
 }
@@ -167,19 +184,35 @@ function toast(message, tone = 'info') {
   toastRoot.appendChild(el);
   setTimeout(() => { el.classList.add('toast-out'); setTimeout(() => el.remove(), 250); }, 3500);
 }
+let bankLoadSequence = 0;
 async function loadBank(id) {
-  const bank = await window.StudyStorage.getBank(id);
-  if (!bank) throw new Error('题库不存在或已被删除。');
-  state.bank = bank;
-  state.questions = bank.questions || [];
-  const saved = await window.StudyStorage.getProgress(id);
-  state.progress = normalizeProgress(saved);
-  if (saved && (!saved.wrongMap || !saved.wrongArchive)) saveProgress(state.progress);
-  state.view = 'home'; state.sessionQuestions = []; state.index = 0;
-  state.responses = {}; state.revealed = {}; state.sideOpen = false;
-  state.suspendedSession = false; state.suspendedAt = 0; state.backPressAt = 0;
-  safeSet('zhixu:bank', String(id));
-  render();
+  const request = ++bankLoadSequence;
+  try {
+    // Read only committed learning records. Bank and progress are replaced
+    // together, and a slower previous selection cannot overwrite a newer one.
+    await flushProgress();
+    if (request !== bankLoadSequence) return false;
+    const bank = await window.StudyStorage.getBank(id);
+    if (request !== bankLoadSequence) return false;
+    if (!bank) throw new Error('题库不存在或已被删除。');
+    const saved = await window.StudyStorage.getProgress(id);
+    if (request !== bankLoadSequence) return false;
+    const progress = normalizeProgress(saved);
+    if (String(state.bank?.id) !== String(bank.id)) { state.examDraft = null; state.randomDraft = null; }
+    state.bank = bank;
+    state.questions = bank.questions || [];
+    state.progress = progress;
+    if (saved && (!saved.wrongMap || !saved.wrongArchive)) saveProgress(state.progress);
+    state.view = 'home'; state.sessionQuestions = []; state.index = 0;
+    state.responses = {}; state.revealed = {}; state.sideOpen = false;
+    state.suspendedSession = false; state.suspendedAt = 0; state.backPressAt = 0;
+    safeSet('zhixu:bank', String(id));
+    render();
+    return true;
+  } catch (error) {
+    if (request === bankLoadSequence) throw error;
+    return false;
+  }
 }
 async function installBuiltinBank() {
   const bank = window.ShitiBuiltinBank;
@@ -441,14 +474,14 @@ function renderExamSetup() {
   const single = state.questions.filter(q => q.kind === 'single').length;
   const multiple = state.questions.filter(q => q.kind === 'multiple').length;
   const judgment = state.questions.filter(q => q.kind === 'judgment').length;
-  const s = state.examSettings;
-  const initialSingleCount = Math.min(s.singleCount, single);
-  const initialMultipleCount = Math.min(s.multipleCount, multiple);
-  const initialJudgmentCount = Math.min(s.judgmentCount ?? 5, judgment);
+  const s = state.examDraft || state.examSettings;
+  const initialSingleCount = state.examDraft ? s.singleCount : Math.min(s.singleCount, single);
+  const initialMultipleCount = state.examDraft ? s.multipleCount : Math.min(s.multipleCount, multiple);
+  const initialJudgmentCount = state.examDraft ? s.judgmentCount : Math.min(s.judgmentCount ?? 5, judgment);
   const judgmentScore = s.judgmentScore ?? 2;
-  const total = initialSingleCount + initialMultipleCount + initialJudgmentCount;
+  const total = Number(initialSingleCount) + Number(initialMultipleCount) + Number(initialJudgmentCount);
   const score = initialSingleCount * s.singleScore + initialMultipleCount * s.multipleScore + initialJudgmentCount * judgmentScore;
-  return `<div class="setup-page">${renderOverviewButton()}<div class="setup-heading"><span class="eyebrow">BUILD YOUR EXAM</span><h1>配置一场模拟考试<span>。</span></h1><p>按你的备考目标设置题型、数量和分值，系统将从当前题库随机抽题。</p></div><div class="setup-layout"><form id="exam-form" class="setup-form"><div class="setup-form-head"><span class="setup-form-icon">${icon('exam', 23)}</span><div><h2>试卷设置</h2><p data-bank-title="${escapeHtml(state.bank.id)}">${escapeHtml(state.bank.title)}</p></div></div><div class="setup-group"><div class="setup-group-head"><div><span class="group-num">01</span><h3>单选题</h3><span class="available-pill">题库可用 ${single} 道</span></div><p>每题仅有一个正确答案</p></div><div class="field-row"><label>抽取数量 <span>道</span><input name="singleCount" type="number" min="0" max="${single}" step="1" value="${initialSingleCount}" required></label><label>每题分数 <span>分</span><input name="singleScore" type="number" min="0" max="1000" step="0.5" value="${s.singleScore}" required></label></div></div><div class="setup-group"><div class="setup-group-head"><div><span class="group-num">02</span><h3>多选题</h3><span class="available-pill">题库可用 ${multiple} 道</span></div><p>需选择所有正确选项</p></div><div class="field-row"><label>抽取数量 <span>道</span><input name="multipleCount" type="number" min="0" max="${multiple}" step="1" value="${initialMultipleCount}" required></label><label>每题分数 <span>分</span><input name="multipleScore" type="number" min="0" max="1000" step="0.5" value="${s.multipleScore}" required></label></div></div><div class="setup-group"><div class="setup-group-head"><div><span class="group-num">03</span><h3>判断题</h3><span class="available-pill">题库可用 ${judgment} 道</span></div><p>判断题目描述是否正确</p></div><div class="field-row"><label>抽取数量 <span>道</span><input name="judgmentCount" type="number" min="0" max="${judgment}" step="1" value="${initialJudgmentCount}" required></label><label>每题分数 <span>分</span><input name="judgmentScore" type="number" min="0" max="1000" step="0.5" value="${judgmentScore}" required></label></div></div>${renderShuffleSetting(s.shuffleOptions)}<div class="setup-note">${icon('info', 18)} 多选题需完全选对才得分；未答题记 0 分。</div><button class="primary-btn setup-start" data-action="start-exam" type="button">开始模拟考试 ${icon('arrow', 18)}</button></form><aside class="paper-preview"><div class="paper-preview-top"><span class="eyebrow">PAPER PREVIEW</span><div class="paper-graphic"><span></span><span></span><span></span></div><h2>你的专属试卷</h2><p>准备好检验学习成果了吗？</p></div><div class="paper-summary"><div><span>预计题量</span><strong id="preview-count">${total}<small> 道</small></strong></div><div><span>试卷总分</span><strong id="preview-score">${score}<small> 分</small></strong></div><div><span>试卷构成</span><strong class="composition" id="preview-composition">单选 ${initialSingleCount} · 多选 ${initialMultipleCount} · 判断 ${initialJudgmentCount}</strong></div></div><div class="paper-foot">${icon('spark', 18)} 沉着作答，你已经准备好了</div></aside></div></div>`;
+  return `<div class="setup-page">${renderOverviewButton()}<div class="setup-heading"><span class="eyebrow">BUILD YOUR EXAM</span><h1>配置一场模拟考试<span>。</span></h1><p>按你的备考目标设置题型、数量和分值，系统将从当前题库随机抽题。</p></div><div class="setup-layout"><form id="exam-form" class="setup-form"><div class="setup-form-head"><span class="setup-form-icon">${icon('exam', 23)}</span><div><h2>试卷设置</h2><p data-bank-title="${escapeHtml(state.bank.id)}">${escapeHtml(state.bank.title)}</p></div></div><div class="setup-group"><div class="setup-group-head"><div><span class="group-num">01</span><h3>单选题</h3><span class="available-pill">题库可用 ${single} 道</span></div><p>每题仅有一个正确答案</p></div><div class="field-row"><label>抽取数量 <span>道</span><input name="singleCount" type="number" min="0" max="${single}" step="1" value="${escapeHtml(initialSingleCount)}" required></label><label>每题分数 <span>分</span><input name="singleScore" type="number" min="0" max="1000" step="0.5" value="${escapeHtml(s.singleScore)}" required></label></div></div><div class="setup-group"><div class="setup-group-head"><div><span class="group-num">02</span><h3>多选题</h3><span class="available-pill">题库可用 ${multiple} 道</span></div><p>需选择所有正确选项</p></div><div class="field-row"><label>抽取数量 <span>道</span><input name="multipleCount" type="number" min="0" max="${multiple}" step="1" value="${escapeHtml(initialMultipleCount)}" required></label><label>每题分数 <span>分</span><input name="multipleScore" type="number" min="0" max="1000" step="0.5" value="${escapeHtml(s.multipleScore)}" required></label></div></div><div class="setup-group"><div class="setup-group-head"><div><span class="group-num">03</span><h3>判断题</h3><span class="available-pill">题库可用 ${judgment} 道</span></div><p>判断题目描述是否正确</p></div><div class="field-row"><label>抽取数量 <span>道</span><input name="judgmentCount" type="number" min="0" max="${judgment}" step="1" value="${escapeHtml(initialJudgmentCount)}" required></label><label>每题分数 <span>分</span><input name="judgmentScore" type="number" min="0" max="1000" step="0.5" value="${escapeHtml(judgmentScore)}" required></label></div></div>${renderShuffleSetting(s.shuffleOptions)}<div class="setup-note">${icon('info', 18)} 多选题需完全选对才得分；未答题记 0 分。</div><button class="primary-btn setup-start" data-action="start-exam" type="button">开始模拟考试 ${icon('arrow', 18)}</button></form><aside class="paper-preview"><div class="paper-preview-top"><span class="eyebrow">PAPER PREVIEW</span><div class="paper-graphic"><span></span><span></span><span></span></div><h2>你的专属试卷</h2><p>准备好检验学习成果了吗？</p></div><div class="paper-summary"><div><span>预计题量</span><strong id="preview-count">${total}<small> 道</small></strong></div><div><span>试卷总分</span><strong id="preview-score">${score}<small> 分</small></strong></div><div><span>试卷构成</span><strong class="composition" id="preview-composition">单选 ${initialSingleCount} · 多选 ${initialMultipleCount} · 判断 ${initialJudgmentCount}</strong></div></div><div class="paper-foot">${icon('spark', 18)} 沉着作答，你已经准备好了</div></aside></div></div>`;
 }
 
 function renderRandomSetup() {
@@ -456,20 +489,21 @@ function renderRandomSetup() {
   const availableSingle = state.questions.filter(q => q.kind === 'single').length;
   const availableMultiple = state.questions.filter(q => q.kind === 'multiple').length;
   const availableJudgment = state.questions.filter(q => q.kind === 'judgment').length;
-  const single = Math.min(state.randomSettings.singleCount, availableSingle);
-  const multiple = Math.min(state.randomSettings.multipleCount, availableMultiple);
-  const judgment = Math.min(state.randomSettings.judgmentCount ?? 5, availableJudgment);
+  const settings = state.randomDraft || state.randomSettings;
+  const single = state.randomDraft ? settings.singleCount : Math.min(settings.singleCount, availableSingle);
+  const multiple = state.randomDraft ? settings.multipleCount : Math.min(settings.multipleCount, availableMultiple);
+  const judgment = state.randomDraft ? settings.judgmentCount : Math.min(settings.judgmentCount ?? 5, availableJudgment);
   return `<div class="setup-page">${renderOverviewButton()}
     <div class="setup-heading"><span class="eyebrow">SHUFFLE & PRACTICE</span><h1>换个顺序，继续练习<span>。</span></h1><p>设定单选、多选和判断题的数量，随机抽题，按单选、多选、判断的顺序练习；每题提交后立即查看解析。</p></div>
     <div class="setup-layout"><form id="random-form" class="setup-form">
       <div class="setup-form-head"><span class="setup-form-icon">${icon('spark', 23)}</span><div><h2>随机练习设置</h2><p data-bank-title="${escapeHtml(state.bank.id)}">${escapeHtml(state.bank.title)}</p></div></div>
-      <div class="setup-group"><div class="setup-group-head"><div><span class="group-num">01</span><h3>单选题</h3><span class="available-pill">题库可用 ${availableSingle} 道</span></div></div><div class="field-row single-field"><label>抽取数量 <span>道</span><input name="singleCount" type="number" min="0" max="${availableSingle}" step="1" value="${single}" required></label></div></div>
-      <div class="setup-group"><div class="setup-group-head"><div><span class="group-num">02</span><h3>多选题</h3><span class="available-pill">题库可用 ${availableMultiple} 道</span></div></div><div class="field-row single-field"><label>抽取数量 <span>道</span><input name="multipleCount" type="number" min="0" max="${availableMultiple}" step="1" value="${multiple}" required></label></div></div>
-      <div class="setup-group"><div class="setup-group-head"><div><span class="group-num">03</span><h3>判断题</h3><span class="available-pill">题库可用 ${availableJudgment} 道</span></div></div><div class="field-row single-field"><label>抽取数量 <span>道</span><input name="judgmentCount" type="number" min="0" max="${availableJudgment}" step="1" value="${judgment}" required></label></div></div>
-      ${renderShuffleSetting(state.randomSettings.shuffleOptions)}
+      <div class="setup-group"><div class="setup-group-head"><div><span class="group-num">01</span><h3>单选题</h3><span class="available-pill">题库可用 ${availableSingle} 道</span></div></div><div class="field-row single-field"><label>抽取数量 <span>道</span><input name="singleCount" type="number" min="0" max="${availableSingle}" step="1" value="${escapeHtml(single)}" required></label></div></div>
+      <div class="setup-group"><div class="setup-group-head"><div><span class="group-num">02</span><h3>多选题</h3><span class="available-pill">题库可用 ${availableMultiple} 道</span></div></div><div class="field-row single-field"><label>抽取数量 <span>道</span><input name="multipleCount" type="number" min="0" max="${availableMultiple}" step="1" value="${escapeHtml(multiple)}" required></label></div></div>
+      <div class="setup-group"><div class="setup-group-head"><div><span class="group-num">03</span><h3>判断题</h3><span class="available-pill">题库可用 ${availableJudgment} 道</span></div></div><div class="field-row single-field"><label>抽取数量 <span>道</span><input name="judgmentCount" type="number" min="0" max="${availableJudgment}" step="1" value="${escapeHtml(judgment)}" required></label></div></div>
+      ${renderShuffleSetting(settings.shuffleOptions)}
       <div class="setup-note">${icon('info', 18)} 题目从当前题库随机抽取，答错会自动加入错题库。</div>
       <button class="primary-btn setup-start" data-action="start-random" type="button">开始随机练习 ${icon('arrow', 18)}</button>
-    </form><aside class="paper-preview random-preview"><div class="paper-preview-top"><span class="eyebrow">RANDOM PRACTICE</span><div class="paper-graphic"><span></span><span></span><span></span></div><h2>让知识换个方式出现</h2><p>随机抽题，巩固每一个知识点</p></div><div class="paper-summary"><div><span>预计题量</span><strong id="random-preview-count">${single + multiple + judgment}<small> 道</small></strong></div><div><span>练习构成</span><strong class="composition" id="random-preview-composition">单选 ${single} · 多选 ${multiple} · 判断 ${judgment}</strong></div></div><div class="paper-foot">${icon('spark', 18)} 答完即看解析，轻松查漏补缺</div></aside></div></div>`;
+    </form><aside class="paper-preview random-preview"><div class="paper-preview-top"><span class="eyebrow">RANDOM PRACTICE</span><div class="paper-graphic"><span></span><span></span><span></span></div><h2>让知识换个方式出现</h2><p>随机抽题，巩固每一个知识点</p></div><div class="paper-summary"><div><span>预计题量</span><strong id="random-preview-count">${Number(single) + Number(multiple) + Number(judgment)}<small> 道</small></strong></div><div><span>练习构成</span><strong class="composition" id="random-preview-composition">单选 ${single} · 多选 ${multiple} · 判断 ${judgment}</strong></div></div><div class="paper-foot">${icon('spark', 18)} 答完即看解析，轻松查漏补缺</div></aside></div></div>`;
 }
 
 function renderResults() {
@@ -507,7 +541,7 @@ function renderResults() {
 }
 
 function importModal() {
-  return `<div class="modal-backdrop" data-action="close-import"><div class="import-modal" role="dialog" aria-modal="true" aria-labelledby="import-title"><button class="modal-close" data-action="close-import" aria-label="关闭">${icon('close', 20)}</button><span class="modal-icon">${icon('upload', 26)}</span><span class="eyebrow">CREATE A QUESTION BANK</span><h2 id="import-title">导入你的题库</h2><p>选择本机的试题文档，拾题会自动整理题目、答案和解析。题库与学习进度保存在本机。</p><div class="upload-zone" id="upload-zone" tabindex="0" role="button" aria-label="选择本机 DOCX 或 PDF 文件"><span class="upload-zone-icon">${icon('file', 27)}</span><strong>${state.importFile ? escapeHtml(state.importFile.name) : '拖放本机文件到这里，或点击选择'}</strong><small>${state.importFile ? `${(state.importFile.size / 1024 / 1024).toFixed(2)} MB · 准备导入` : '支持 .docx、.pdf 文件'}</small><input id="file-input" type="file" accept=".docx,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf" hidden></div><div class="upload-help">${icon('info', 16)} 文档中的题号、选项、标准答案和解析越规范，识别效果越好。</div><button class="primary-btn import-submit" data-action="import-submit" ${state.importing ? 'disabled' : ''}>${state.importing ? '正在解析，请稍候…' : '导入并创建题库'} ${!state.importing ? icon('arrow', 18) : ''}</button></div></div>`;
+  return `<div class="modal-backdrop" data-action="close-import"><div class="import-modal" role="dialog" aria-modal="true" aria-labelledby="import-title"><button class="modal-close" data-action="close-import" aria-label="关闭">${icon('close', 20)}</button><span class="modal-icon">${icon('upload', 26)}</span><span class="eyebrow">CREATE A QUESTION BANK</span><h2 id="import-title">导入你的题库</h2><p>选择本机的试题文档，拾题会自动整理题目、答案和解析。题库与学习进度保存在本机。</p><div class="upload-zone" id="upload-zone" tabindex="0" role="button" aria-label="选择本机 DOCX 或 PDF 文件"><span class="upload-zone-icon">${icon('file', 27)}</span><strong>${state.importFile ? escapeHtml(state.importFile.name) : '拖放本机文件到这里，或点击选择'}</strong><small>${state.importFile ? `${(state.importFile.size / 1024 / 1024).toFixed(2)} MB · 准备导入` : '支持 .docx、.pdf 文件 · 不超过 20 MB'}</small><input id="file-input" type="file" accept=".docx,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf" hidden ${state.importing ? 'disabled' : ''}></div><div class="upload-help">${icon('info', 16)} 文档中的题号、选项、标准答案和解析越规范，识别效果越好。</div><button class="primary-btn import-submit" data-action="import-submit" ${state.importing ? 'disabled' : ''}>${state.importing ? '正在解析，请稍候…' : '导入并创建题库'} ${!state.importing ? icon('arrow', 18) : ''}</button></div></div>`;
 }
 function render() {
   let content;
@@ -610,12 +644,13 @@ function validateExamForm() {
   const judgmentAvailable = state.questions.filter(q => q.kind === 'judgment').length;
   if (!Number.isInteger(s.singleCount) || !Number.isInteger(s.multipleCount) || s.singleCount < 0 || s.multipleCount < 0 || s.singleCount > singleAvailable || s.multipleCount > multipleAvailable || !Number.isInteger(s.judgmentCount) || s.judgmentCount < 0 || s.judgmentCount > judgmentAvailable) { toast('题量超出题库范围，请调整后再试。', 'error'); return null; }
   if (s.singleCount + s.multipleCount + s.judgmentCount === 0) { toast('至少选择一道题。', 'error'); return null; }
-  if (![s.singleScore, s.multipleScore, s.judgmentScore].every(n => Number.isFinite(n) && n >= 0)) { toast('分值需要是非负数字。', 'error'); return null; }
+  if (![s.singleScore, s.multipleScore, s.judgmentScore].every(n => Number.isFinite(n) && n >= 0 && n <= 1000 && Number.isInteger(n * 2))) { toast('每题分值须为 0～1000，且为 0.5 的倍数。', 'error'); return null; }
   return s;
 }
 function startExam() {
   const s = validateExamForm(); if (!s) return;
   state.examSettings = s;
+  state.examDraft = null;
   const singles = randShuffle(state.questions.filter(q => q.kind === 'single')).slice(0, s.singleCount);
   const multiples = randShuffle(state.questions.filter(q => q.kind === 'multiple')).slice(0, s.multipleCount);
   const judgments = randShuffle(state.questions.filter(q => q.kind === 'judgment')).slice(0, s.judgmentCount);
@@ -642,6 +677,7 @@ function startRandom() {
   }
   if (singleCount + multipleCount + judgmentCount === 0) { toast('至少选择一道题。', 'error'); return; }
   state.randomSettings = { singleCount, multipleCount, judgmentCount, shuffleOptions };
+  state.randomDraft = null;
   state.sessionQuestions = prepareSessionQuestions([
     ...randShuffle(singlePool).slice(0, singleCount),
     ...randShuffle(multiplePool).slice(0, multipleCount),
@@ -671,7 +707,7 @@ function renderAppDialog() {
     const preference = window.ShitiTheme.getPreference();
     content = `<header class="ui-dialog-heading"><div class="ui-dialog-icon" aria-hidden="true">${icon('moon', 28)}</div><h2 class="ui-dialog-title" id="app-dialog-title">外观设置</h2><p class="ui-dialog-description" id="app-dialog-description">选择适合你的阅读方式</p></header><div class="appearance-options" role="group" aria-label="外观模式">${appearanceOptions.map(option => `<button class="appearance-option" data-action="set-appearance" data-theme="${option.value}" aria-pressed="${preference === option.value}"><span class="appearance-option-icon" aria-hidden="true">${icon(option.glyph, 22)}</span><span class="appearance-option-copy"><strong>${option.title}</strong><small>${option.description}</small></span><span class="appearance-option-check" aria-hidden="true">${preference === option.value ? icon('check', 16) : ''}</span></button>`).join('')}</div><div class="ui-dialog-actions single-action"><button class="primary-btn" data-action="cancel-dialog">完成</button></div>`;
   } else if (dialog.type === 'import-guide') {
-    content = `<div class="ui-dialog-icon">${icon('file', 28)}</div><h2 class="ui-dialog-title" id="app-dialog-title">导入前，请检查文件内容</h2><p class="ui-dialog-description" id="app-dialog-description">规范的题目、选项和答案，才能被准确识别。</p><p class="import-copy-hint">下方格式要求和示例可长按选择、复制，粘贴到其他 AI 软件，让其按要求整理题库文件。</p><div class="import-copy-content"><ul class="import-requirements"><li><strong>DOCX：</strong>使用可编辑的文字，不支持旧版 .doc 或只有试题图片的文档。</li><li><strong>PDF：</strong>需含可选中的文字。扫描件、图片 PDF 请先转换为含文字的文件；本应用不识别图片中的文字。</li><li><strong>题目格式：</strong>题号用“1.”或“1、”，选项用“A.”“B.”分行排列；每题都需有“答案：”，可附“解析：”。多选答案写成“ACD”。</li><li><strong>判断题：</strong>使用“判断题”章节或“【判断题】”标记，答案写“正确 / 错误”“对 / 错”或“√ / ×”；可省略正确、错误选项。</li><li><strong>排版建议：</strong>单栏、逐题连续排列，避免复杂表格、多栏混排和题目间插图。缺少答案或格式不完整的题会跳过，导入后请核对题量与答案。</li></ul><p class="import-example-heading">排版示例 <span>可在框内上下滑动查看</span></p><div class="import-format-example" tabindex="0" role="region" aria-label="单选、多选、判断题排版示例"><p>1. 【单选题】1 + 1 等于几？<br>A. 1<br>B. 2<br>答案：B<br>解析：1 + 1 = 2。</p><p>2. 【多选题】以下哪些数是偶数？<br>A. 2<br>B. 3<br>C. 4<br>答案：AC<br>解析：2 和 4 是偶数。</p><p>3. 【判断题】2 + 2 = 4。<br>答案：正确<br>解析：两个 2 相加等于 4。</p></div></div><div class="ui-dialog-actions"><button class="light-btn" data-action="cancel-dialog">取消</button><button class="primary-btn" data-action="confirm-dialog">我已了解</button></div>`;
+    content = `<div class="ui-dialog-icon">${icon('file', 28)}</div><h2 class="ui-dialog-title" id="app-dialog-title">导入前，请检查文件内容</h2><p class="ui-dialog-description" id="app-dialog-description">规范的题目、选项和答案，才能被准确识别。</p><p class="import-copy-hint">下方格式要求和示例可长按选择、复制，粘贴到其他 AI 软件，让其按要求整理题库文件。</p><div class="import-copy-content"><ul class="import-requirements"><li><strong>文件大小：</strong>文件不超过 20 MB；大型文档请拆分导入。</li><li><strong>DOCX：</strong>使用可编辑的文字，不支持旧版 .doc 或只有试题图片的文档。</li><li><strong>PDF：</strong>需含可选中的文字。扫描件、图片 PDF 请先转换为含文字的文件；本应用不识别图片中的文字。</li><li><strong>题目格式：</strong>题号用“1.”或“1、”，选项用“A.”“B.”分行排列；每题都需有“答案：”，可附“解析：”。多选答案写成“ACD”。</li><li><strong>判断题：</strong>使用“判断题”章节或“【判断题】”标记，答案写“正确 / 错误”“对 / 错”或“√ / ×”；可省略正确、错误选项。</li><li><strong>排版建议：</strong>单栏、逐题连续排列，避免复杂表格、多栏混排和题目间插图。缺少答案或格式不完整的题会跳过，导入后请核对题量与答案。</li></ul><p class="import-example-heading">排版示例 <span>可在框内上下滑动查看</span></p><div class="import-format-example" tabindex="0" role="region" aria-label="单选、多选、判断题排版示例"><p>1. 【单选题】1 + 1 等于几？<br>A. 1<br>B. 2<br>答案：B<br>解析：1 + 1 = 2。</p><p>2. 【多选题】以下哪些数是偶数？<br>A. 2<br>B. 3<br>C. 4<br>答案：AC<br>解析：2 和 4 是偶数。</p><p>3. 【判断题】2 + 2 = 4。<br>答案：正确<br>解析：两个 2 相加等于 4。</p></div></div><div class="ui-dialog-actions"><button class="light-btn" data-action="cancel-dialog">取消</button><button class="primary-btn" data-action="confirm-dialog">我已了解</button></div>`;
   } else if (dialog.type === 'rename-bank') {
     content = `<div class="ui-dialog-icon" aria-hidden="true">${icon('edit', 28)}</div><h2 class="ui-dialog-title" id="app-dialog-title">重命名题库</h2><p class="ui-dialog-description" id="app-dialog-description">为题库设置一个好记的名称</p><form id="rename-bank-form" novalidate><label class="dialog-field"><span>题库名称</span><input id="bank-name-input" name="title" maxlength="100" required autocomplete="off" value="${escapeHtml(dialog.bankTitle)}" aria-describedby="bank-name-error"></label><p class="dialog-field-error" id="bank-name-error" role="alert"></p><div class="ui-dialog-actions"><button class="light-btn" type="button" data-action="cancel-dialog">取消</button><button class="primary-btn" type="submit">保存名称</button></div></form>`;
   } else if (dialog.type === 'delete-bank') {
@@ -785,6 +821,9 @@ function finishSession(confirmed = false, forceConfirmation = false) {
 function updatePreview() {
   const form = document.getElementById('exam-form'); if (!form) return;
   const fd = new FormData(form);
+  state.examDraft = {};
+  for (const key of ['singleCount', 'multipleCount', 'judgmentCount', 'singleScore', 'multipleScore', 'judgmentScore']) state.examDraft[key] = fd.get(key) === '' ? '' : Number(fd.get(key)) || 0;
+  state.examDraft.shuffleOptions = fd.get('shuffleOptions') === 'on';
   const sc = Number(fd.get('singleCount')) || 0, ss = Number(fd.get('singleScore')) || 0;
   const mc = Number(fd.get('multipleCount')) || 0, ms = Number(fd.get('multipleScore')) || 0;
   const jc = Number(fd.get('judgmentCount')) || 0, js = Number(fd.get('judgmentScore')) || 0;
@@ -795,6 +834,9 @@ function updatePreview() {
 function updateRandomPreview() {
   const form = document.getElementById('random-form'); if (!form) return;
   const values = new FormData(form);
+  state.randomDraft = {};
+  for (const key of ['singleCount', 'multipleCount', 'judgmentCount']) state.randomDraft[key] = values.get(key) === '' ? '' : Number(values.get(key)) || 0;
+  state.randomDraft.shuffleOptions = values.get('shuffleOptions') === 'on';
   const singleCount = Number(values.get('singleCount')) || 0;
   const multipleCount = Number(values.get('multipleCount')) || 0;
   const judgmentCount = Number(values.get('judgmentCount')) || 0;
@@ -866,9 +908,11 @@ async function saveBankName() {
 async function deleteBank(bankId) {
   if (state.deletingBankId) return;
   state.deletingBankId = bankId;
+  bankLoadSequence++;
   try {
     await progressWrite.catch(() => {});
     await window.StudyStorage.deleteBank(bankId);
+    pendingProgress.delete(bankId);
     state.banks = await window.StudyStorage.listBanks();
     if (String(state.bank?.id) === String(bankId)) {
       state.bank = null; state.questions = []; state.progress = normalizeProgress(null);
@@ -884,11 +928,12 @@ async function deleteBank(bankId) {
 async function doImport() {
   if (!state.importFile) { toast('请先选择 DOCX 或 PDF 文件。', 'error'); return; }
   if (state.importing) return;
+  const file = state.importFile;
   state.importing = true; render();
   try {
-    const parsed = await window.QuestionImporter.parseDocument(state.importFile);
+    const parsed = await window.QuestionImporter.parseDocument(file);
     if (!parsed.questions?.length) throw new Error('没有识别到题目，请检查文档格式。');
-    const bank = await window.StudyStorage.saveBank({ title: parsed.title || state.importFile.name.replace(/\.(docx|pdf)$/i, ''), source_name: state.importFile.name, questions: parsed.questions });
+    const bank = await window.StudyStorage.saveBank({ title: parsed.title || file.name.replace(/\.(docx|pdf)$/i, ''), source_name: file.name, questions: parsed.questions });
     state.banks = await window.StudyStorage.listBanks();
     state.importOpen = false; state.importFile = null;
     await loadBank(bank.id);
@@ -898,7 +943,7 @@ async function doImport() {
   finally { state.importing = false; render(); }
 }
 function setImportFile(file) {
-  if (!file) return;
+  if (!file || state.importing) return;
   if (!/\.(docx|pdf)$/i.test(file.name)) { toast('请选择 DOCX 或 PDF 文件。', 'error'); return; }
   state.importFile = file; render();
 }
@@ -982,7 +1027,8 @@ app.addEventListener('click', async event => {
     suppressedBankClick = null;
     if (event.detail !== 0) { event.preventDefault(); return; }
   }
-  if (state.dialog || state.deletingBankId) return;
+  if (state.dialog || state.deletingBankId || state.loading) return;
+  if (state.importOpen && !['close-import', 'import-submit'].includes(action)) return;
   if (action === 'close-import' && event.target.closest('.import-modal') && target.classList.contains('modal-backdrop')) return;
   if (action === 'nav') {
     const view = target.dataset.view;
@@ -1031,6 +1077,8 @@ app.addEventListener('input', event => {
 });
 app.addEventListener('change', event => {
   if (event.target.id === 'file-input') setImportFile(event.target.files[0]);
+  if (event.target.closest('#exam-form')) updatePreview();
+  if (event.target.closest('#random-form')) updateRandomPreview();
 });
 dialogRoot.addEventListener('click', async event => {
   const target = event.target.closest('[data-action]');
@@ -1065,8 +1113,8 @@ dialogRoot.addEventListener('input', event => {
   event.target.removeAttribute('aria-invalid');
   document.getElementById('bank-name-error').textContent = '';
 });
-app.addEventListener('click', event => { if (event.target.closest('#upload-zone') && event.target.id !== 'file-input') document.getElementById('file-input')?.click(); });
-app.addEventListener('keydown', event => { if (event.target.id === 'upload-zone' && ['Enter', ' '].includes(event.key)) { event.preventDefault(); document.getElementById('file-input')?.click(); } });
+app.addEventListener('click', event => { if (!state.importing && event.target.closest('#upload-zone') && event.target.id !== 'file-input') document.getElementById('file-input')?.click(); });
+app.addEventListener('keydown', event => { if (!state.importing && event.target.id === 'upload-zone' && ['Enter', ' '].includes(event.key)) { event.preventDefault(); document.getElementById('file-input')?.click(); } });
 app.addEventListener('dragover', event => { if (event.target.closest('#upload-zone')) { event.preventDefault(); event.target.closest('#upload-zone').classList.add('dragging'); } });
 app.addEventListener('dragleave', event => { if (event.target.closest('#upload-zone')) event.target.closest('#upload-zone').classList.remove('dragging'); });
 app.addEventListener('drop', event => { const zone = event.target.closest('#upload-zone'); if (zone) { event.preventDefault(); zone.classList.remove('dragging'); setImportFile(event.dataTransfer.files[0]); } });

@@ -19,7 +19,12 @@ function isSecurityError(error) {
 function readLocal(key) {
   try {
     const raw = globalThis.localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : {};
+    const entries = raw ? JSON.parse(raw) : {};
+    if (!entries || typeof entries !== "object" || Array.isArray(entries)) {
+      throw new Error("本地题库数据格式不正确。");
+    }
+    // IDs are data, including names such as __proto__ and constructor.
+    return Object.assign(Object.create(null), entries);
   } catch (error) {
     throw new Error(isSecurityError(error)
       ? "浏览器禁止此页面使用本地存储，请检查浏览器的文件访问设置。"

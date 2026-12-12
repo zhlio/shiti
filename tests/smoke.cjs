@@ -1066,7 +1066,7 @@ vm.runInContext(appSource +
   assert.equal(previewElements['preview-composition'].textContent, '单选 1 · 多选 1 · 判断 2');
   assert.equal(previewElements['random-preview-count'].innerHTML, '4<small> 道</small>');
   assert.equal(previewElements['random-preview-composition'].textContent, '单选 1 · 多选 1 · 判断 2');
-  for (const invalidCount of [-1, 0.5, 3]) {
+  for (const invalidCount of [-1, 0.5, 3, NaN, Infinity, 1000000]) {
     formValues.judgmentCount = invalidCount;
     clickAction('open-random-setup'); startRandom();
     assert.equal(state.view, 'random-setup', 'invalid judgment count cannot start random practice');
@@ -1074,7 +1074,7 @@ vm.runInContext(appSource +
     assert.equal(state.view, 'exam-setup', 'invalid judgment count cannot start an exam');
   }
   formValues.judgmentCount = 2;
-  for (const invalidScore of [-1, Infinity]) {
+  for (const invalidScore of [-1, NaN, Infinity, 0.1, 1000.5, 1000000]) {
     formValues.judgmentScore = invalidScore;
     clickAction('open-exam-setup'); startExam();
     assert.equal(state.view, 'exam-setup', 'invalid judgment score cannot start an exam');
@@ -1210,5 +1210,137 @@ vm.runInContext(appSource +
   assert.equal(JSON.stringify(state.progress), progressBeforeBuiltin);
   storage.saveBank = originalSaveBank;
   delete context.window.ShitiBuiltinBank;
+  // Delayed storage must never replace newer in-memory learning records.
+  await vm.runInContext('progressWrite', context);
+  await context.testApp.loadBank('judgment-flow');
+  startSession('practice'); state.index = 0; retryQuestion();
+  const delayedQuestion = state.sessionQuestions[0];
+  const actualSaveProgress = storage.saveProgress;
+  const actualGetProgress = storage.getProgress;
+  let releaseWrite;
+  const writeGate = new Promise(resolve => { releaseWrite = resolve; });
+  storage.saveProgress = async (...args) => { await writeGate; return actualSaveProgress(...args); };
+  let readsBeforeWrite = 0;
+  storage.getProgress = async (...args) => { readsBeforeWrite++; return actualGetProgress(...args); };
+  updateSelection('B'); submitAnswer();
+  const reloadDuringWrite = context.testApp.loadBank('judgment-flow');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const earlyReads = readsBeforeWrite;
+  releaseWrite();
+  await reloadDuringWrite;
+  await vm.runInContext('progressWrite', context);
+  storage.saveProgress = actualSaveProgress;
+  storage.getProgress = actualGetProgress;
+  assert.equal(earlyReads, 0, 'switching banks waits for submitted answers to finish saving');
+  assert.equal(state.progress.answers[delayedQuestion.id].correct, false);
+  assert.ok(state.progress.wrongArchive[delayedQuestion.id]);
+
+  // The latest bank selection wins even when storage completes out of order.
+  const actualGetBank = storage.getBank;
+  let releaseBank;
+  const bankGate = new Promise(resolve => { releaseBank = resolve; });
+  storage.getBank = async id => { if (id === 'archive-history') await bankGate; return actualGetBank(id); };
+  const earlierLoad = context.testApp.loadBank('archive-history');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  await context.testApp.loadBank('judgment-flow');
+  releaseBank();
+  await earlierLoad;
+  storage.getBank = actualGetBank;
+  assert.equal(state.bank.id, 'judgment-flow', 'a slow previous selection must not overwrite the latest bank');
+  const intactBank = state.bank;
+  const intactProgress = JSON.stringify(state.progress);
+  storage.getProgress = async () => { throw new Error('测试读取失败'); };
+  await assert.rejects(context.testApp.loadBank('archive-history'), /测试读取失败/);
+  storage.getProgress = actualGetProgress;
+  assert.equal(state.bank, intactBank, 'failed progress read cannot pair a new bank with old learning records');
+  assert.equal(JSON.stringify(state.progress), intactProgress);
+
+  // A failed save remains retryable after storage becomes available again.
+  startSession('practice'); state.index = 0; retryQuestion();
+  storage.saveProgress = async () => { throw new Error('临时存储失败'); };
+  updateSelection('A'); submitAnswer();
+  await vm.runInContext('progressWrite.catch(() => {})', context);
+  const unsavedAnswer = JSON.stringify(state.progress.answers[delayedQuestion.id]);
+  await assert.rejects(context.testApp.loadBank('archive-history'), /临时存储失败/);
+  assert.equal(state.bank.id, 'judgment-flow');
+  assert.equal(JSON.stringify(state.progress.answers[delayedQuestion.id]), unsavedAnswer);
+  storage.saveProgress = actualSaveProgress;
+  await context.testApp.loadBank('archive-history');
+  await context.testApp.loadBank('judgment-flow');
+  assert.equal(JSON.stringify(state.progress.answers[delayedQuestion.id]), unsavedAnswer,
+    'recovering storage retries the in-memory answer before switching');
+  startSession('practice'); state.index = 0; retryQuestion();
+  storage.saveProgress = async () => { throw new Error('删除前存储失败'); };
+  updateSelection('B'); submitAnswer();
+  await vm.runInContext('progressWrite.catch(() => {})', context);
+  storage.saveProgress = actualSaveProgress;
+  await vm.runInContext("deleteBank('judgment-flow')", context);
+  assert.equal(banks.has('judgment-flow'), false);
+  assert.equal(progress.has('judgment-flow'), false);
+  assert.notEqual(state.bank?.id, 'judgment-flow');
+  await context.testApp.loadBank('archive-history');
+  assert.equal(progress.has('judgment-flow'), false, 'failed writes cannot resurrect deleted progress');
+
+  // Import keeps the originally selected document while parsing is in flight.
+  const importFile = { name: 'original.docx', size: 10 };
+  const otherFile = { name: 'other.pdf', size: 20 };
+  state.importOpen = true; state.importFile = importFile;
+  let releaseImport;
+  context.window.QuestionImporter = { parseDocument: async file => {
+    assert.equal(file, importFile);
+    await new Promise(resolve => { releaseImport = resolve; });
+    return { questions: bankData.questions.slice(0, 1) };
+  } };
+  const importPromise = vm.runInContext('doImport()', context);
+  context.otherImportFile = otherFile;
+  vm.runInContext('setImportFile(otherImportFile)', context);
+  const fileDuringImport = state.importFile;
+  releaseImport(); await importPromise;
+  assert.equal(fileDuringImport, importFile, 'busy imports must ignore replacement file selections');
+  assert.equal(state.bank.title, 'original');
+  assert.equal(state.bank.source_name, 'original.docx');
+
+  // Unstarted setup values survive full shell renders, such as opening a drawer.
+  Object.assign(formValues, { singleCount: 1, multipleCount: 0, judgmentCount: 0,
+    singleScore: 7.5, multipleScore: 3, judgmentScore: 2, shuffleOptions: 'on' });
+  clickAction('open-exam-setup');
+  vm.runInContext('updatePreview()', context);
+  clickAction('toggle-side');
+  assert.match(appElement.innerHTML, /name="singleScore"[^>]*value="7\.5"/);
+  assert.equal(state.examDraft.shuffleOptions, true);
+  clickAction('open-random-setup');
+  vm.runInContext('updateRandomPreview()', context);
+  clickAction('toggle-side');
+  assert.equal(state.randomDraft.singleCount, 1);
+  assert.equal(state.randomDraft.multipleCount, 0);
+  assert.equal(state.randomDraft.shuffleOptions, true);
+  for (const [setup, update] of [['open-exam-setup', 'updatePreview'], ['open-random-setup', 'updateRandomPreview']]) {
+    clickAction(setup);
+    formValues.singleCount = '';
+    vm.runInContext(`${update}()`, context);
+    clickAction('toggle-side');
+    assert.match(appElement.innerHTML, /name="singleCount"[^>]*value=""/,
+      'cleared count fields remain empty after a shell render');
+    clickAction('open-import'); await clickDialog('confirm-dialog');
+    clickAction('close-import');
+    assert.match(appElement.innerHTML, /name="singleCount"[^>]*value=""/,
+      'closing import must not turn an unfinished count into zero');
+    formValues.singleCount = 1;
+    vm.runInContext(`${update}()`, context);
+  }
+  // Editing a future setup must not alter a suspended exam's scoring contract.
+  startExam();
+  const examQuestion = state.sessionQuestions[0];
+  for (const key of examQuestion.answer) updateSelection(key);
+  clickAction('open-exam-setup');
+  formValues.singleScore = 2;
+  vm.runInContext('updatePreview()', context);
+  clickAction('go-home'); clickAction('resume-session');
+  finishSession();
+  assert.equal(state.examResult.score, 7.5);
+  assert.equal(state.examResult.total, 7.5);
+  await context.testApp.loadBank('archive-history');
+  assert.equal(state.examDraft, null, 'setup drafts belong to the bank being configured');
+  assert.equal(state.randomDraft, null);
   console.log('Smoke test passed: empty startup, practice, exam, dialogs, deletion, renaming, option shuffling, permanent archive isolation, judgments and built-in installation.');
 })().catch(error => { console.error(error); process.exitCode = 1; });
