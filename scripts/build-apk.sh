@@ -5,7 +5,15 @@ project_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 android_jar="${ANDROID_JAR:-/usr/lib/android-sdk/platforms/android-23/android.jar}"
 output_apk="${1:-/tmp/shiti.apk}"
 signing_key="$project_dir/android/debug.keystore"
-build_dir="$(mktemp -d /tmp/shiti-android-build.XXXXXX)"
+build_dir=""
+output_temp=""
+cleanup() {
+  if [[ -n "$build_dir" ]]; then rm -rf -- "$build_dir"; fi
+  if [[ -n "$output_temp" ]]; then rm -f -- "$output_temp"; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 if [[ ! -f "$android_jar" ]]; then
   echo "找不到 Android SDK Platform 23: $android_jar" >&2
@@ -26,6 +34,7 @@ if [[ -z "$dx_command" ]]; then
   exit 1
 fi
 
+build_dir="$(mktemp -d "${TMPDIR:-/tmp}/shiti-android-build.XXXXXX")"
 mkdir -p "$build_dir/assets" "$build_dir/classes"
 cp -a "$project_dir/static" "$build_dir/assets/static"
 
@@ -57,6 +66,13 @@ fi
 
 apksigner sign --ks "$signing_key" --ks-key-alias shiti-test \
   --ks-pass pass:android --key-pass pass:android \
-  --out "$output_apk" "$build_dir/aligned.apk"
-apksigner verify --verbose "$output_apk"
+  --out "$build_dir/signed.apk" "$build_dir/aligned.apk"
+apksigner verify --verbose "$build_dir/signed.apk"
+
+# Publish only a verified APK, so a failed build cannot replace the last good one.
+output_temp="$(mktemp "${output_apk}.XXXXXX")"
+cp -- "$build_dir/signed.apk" "$output_temp"
+chmod 644 "$output_temp"
+mv -f -- "$output_temp" "$output_apk"
+output_temp=""
 echo "APK 已生成: $output_apk"
