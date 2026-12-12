@@ -4,7 +4,7 @@
   <p>导入自己的题库，在手机上练习、背题、模拟考试。</p>
   <p>离线运行 · 本地保存 · 无需账号</p>
   <p>
-    <a href="https://github.com/zhlio/shiti/tree/v1.4.6"><img src="https://img.shields.io/badge/version-1.4.6-6973e9" alt="版本 1.4.6" /></a>
+    <a href="https://github.com/zhlio/shiti/tree/v1.4.7"><img src="https://img.shields.io/badge/version-1.4.7-6973e9" alt="版本 1.4.7" /></a>
     <img src="https://img.shields.io/badge/Android-8.0%2B-3caa79" alt="Android 8.0 及以上" />
     <img src="https://img.shields.io/badge/data-local_only-6473f6" alt="数据仅保存在本机" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-65728c" alt="Apache 2.0 许可证" /></a>
@@ -22,7 +22,7 @@
 
 拾题是一款用于个人复习的离线 Android 刷题 App。支持导入 DOCX 和带文字层的 PDF，将试题整理为单选题、多选题和判断题，并提供练习、解析、错题复习与考试评分。
 
-题库解析、答题和记录保存均在手机本地完成，不需要服务器或账号。当前版本 **1.4.6**，内置 **75 道功能测试题：45 道单选、15 道多选、15 道判断**，安装后即可体验。
+题库解析、答题和记录保存均在手机本地完成，不需要服务器或账号。当前版本 **1.4.7**，内置 **75 道功能测试题：45 道单选、15 道多选、15 道判断**，安装后即可体验。
 
 ## 核心功能
 
@@ -80,7 +80,7 @@
 运行要求：**Android 8.0 及以上**。
 
 - [下载最新版本](https://github.com/zhlio/shiti/releases/latest)
-- [直接下载拾题 1.4.6 APK](https://github.com/zhlio/shiti/releases/download/v1.4.6/shiti-1.4.6.apk)
+- [直接下载拾题 1.4.7 APK](https://github.com/zhlio/shiti/releases/download/v1.4.7/shiti-1.4.7.apk)
 - 也可按[源码构建](#源码构建)步骤自行生成 APK。
 
 1. 将 `shiti.apk` 传到手机，打开安装；首次安装时按手机提示允许当前文件管理器安装应用。
@@ -100,6 +100,8 @@
 | --- | --- |
 | `.docx` | 文字可以编辑；不支持旧版 `.doc` 或只有试题图片的文档 |
 | `.pdf` | 含可选中的文字；扫描件、图片 PDF 需先转换为含文字的文件 |
+
+单个文件不超过 **20 MB**；PDF 不超过 **1000 页**，提取文字不超过 **200 万字符**。大型题库请拆分为多个文件导入。
 
 打开导入入口后，会先显示格式要求及三种题型示例。说明和示例可长按选中、复制，粘贴到其他 AI 软件按要求整理题库；示例框支持上下滚动。拾题本身在本地解析文档，不提供图片文字识别。
 
@@ -157,7 +159,7 @@ bash scripts/build-apk.sh
 默认生成 `/tmp/shiti.apk`，也可指定输出路径：
 
 ```bash
-bash scripts/build-apk.sh /tmp/shiti-1.4.6.apk
+bash scripts/build-apk.sh /tmp/shiti-1.4.7.apk
 ```
 
 Android SDK 不在默认路径时，可通过 `ANDROID_JAR` 指定 `android.jar`，通过 `DX_COMMAND` 指定 `dx`。构建脚本会完成打包、签名与 APK 校验。

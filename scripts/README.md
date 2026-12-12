@@ -10,7 +10,7 @@
 在项目根目录执行：
 
 ```bash
-bash scripts/build-apk.sh /tmp/shiti-1.4.6.apk
+bash scripts/build-apk.sh /tmp/shiti-1.4.7.apk
 ```
 
 省略输出路径时生成 `/tmp/shiti.apk`。需要 JDK 17、Android SDK Platform 23，以及 `aapt`、`dx`、`zipalign`、`apksigner`。可用 `ANDROID_JAR` 和 `DX_COMMAND` 指定非默认工具路径。

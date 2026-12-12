@@ -9,6 +9,10 @@
 | `node tests/storage.cjs` | localStorage 回退路径下的保存与重命名，不替代 IndexedDB 界面检查 |
 | `node tests/importer.cjs` | 三种题型、判断答案写法、异常内容与题量统计 |
 | `node tests/theme.cjs` | 外观偏好、系统主题变化与 Android 主题同步 |
+| `node tests/storage-browser.cjs` | 真实 IndexedDB 的快照、重命名、事务回滚、重启持久化与删除 |
+| `node tests/import-security.cjs` | 真实 DOCX/PDF、后台解析、兼容回退、异常文档和解压限制 |
+| `node tests/security.cjs` | JVM 执行 Android 文件访问策略，实际页面的 CSP 与长文本窄屏布局 |
+| `node tests/build.cjs` | 构建失败保留旧 APK、校验成功后替换与临时文件清理 |
 | `node tests/layout.cjs` | 窄屏深浅色布局、题目顶置、返回与继续作答 |
 | `node tests/layout.cjs --submission` | 提交后立即显示结果，保存答题记录 |
 | `node tests/layout.cjs --answer-map` | 按题型分组编号、跨组跳题及当前题型进度 |
@@ -17,6 +21,8 @@
 | `node tests/layout.cjs --judgment` | 内置题库、DOCX 导入、判断题评分及可滚动导入示例 |
 | `node tests/menu-layout.cjs` | 手机横屏与平板侧栏布局 |
 | `node tests/selection.cjs` | 选择答案时保留未操作选项节点、焦点和滚动位置 |
+
+`security.cjs` 还需 JDK 17 与 Android SDK Platform 23；可通过 `ANDROID_JAR` 指定 SDK。安全检查使用本机临时 HTTP 服务与虚构文档。
 
 界面检查需要支持内置 `WebSocket` 的 Node.js，以及 Chromium / Chrome Headless Shell：
 
