@@ -5,6 +5,12 @@
 (function (root) {
   "use strict";
 
+  const MAX_FILE_BYTES = 20 * 1024 * 1024;
+  const MAX_DOCX_XML_BYTES = 16 * 1024 * 1024;
+  const MAX_TEXT_LENGTH = 2000000;
+  const MAX_PDF_PAGES = 1000;
+  const MAX_PAGE_ITEMS = 50000;
+  const PDF_TIMEOUT_MS = 120000;
   const WORD_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
   const questionPattern = /^\s*(?:第\s*)?(\d{1,5})\s*[.．、)）]\s*(.*)$/;
   const optionPattern = /^\s*([A-H])\s*[.．、):：）]\s*(.*)$/i;
@@ -51,12 +57,43 @@
 
   const importerScriptUrl = typeof document !== "undefined" && document.currentScript && document.currentScript.src;
 
+  // Read the actual decompressed output, not only the ZIP's declared size.
+  function boundedXml(entry) {
+    if (entry._data && entry._data.uncompressedSize > MAX_DOCX_XML_BYTES) {
+      throw new Error("DOCX 正文解压后超过 16 MB，请拆分文档后导入");
+    }
+    return new Promise((resolve, reject) => {
+      const stream = entry.internalStream("uint8array");
+      const chunks = [];
+      let length = 0;
+      let stopped = false;
+      stream.on("data", (chunk) => {
+        if (stopped) return;
+        length += chunk.length;
+        if (length > MAX_DOCX_XML_BYTES) {
+          stopped = true;
+          chunks.length = 0;
+          stream.pause();
+          reject(new Error("DOCX 正文解压后超过 16 MB，请拆分文档后导入"));
+        } else chunks.push(chunk);
+      }).on("error", (error) => { if (!stopped) reject(error); }).on("end", () => {
+        if (stopped) return;
+        const bytes = new Uint8Array(length);
+        let offset = 0;
+        for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+        resolve(new TextDecoder("utf-8").decode(bytes));
+      }).resume();
+    });
+  }
+
   function docxText(arrayBuffer) {
     if (!root.JSZip) throw new Error("缺少 DOCX 解析组件 JSZip");
     return root.JSZip.loadAsync(arrayBuffer).then(async (zip) => {
       const entry = zip.file("word/document.xml");
       if (!entry) throw new Error("DOCX 文件损坏或格式不受支持");
-      const xml = new DOMParser().parseFromString(await entry.async("string"), "application/xml");
+      const source = await boundedXml(entry);
+      if (/<!DOCTYPE|<!ENTITY/i.test(source)) throw new Error("DOCX 包含不受支持的 XML 实体声明");
+      const xml = new DOMParser().parseFromString(source, "application/xml");
       if (xml.querySelector("parsererror")) throw new Error("DOCX 内容无法解析");
       const paragraphs = Array.from(xml.getElementsByTagNameNS(WORD_NS, "p"));
       return paragraphs.map((paragraph) => {
@@ -72,18 +109,23 @@
     });
   }
 
-  function rowsFor(items) {
+  function groupRows(items) {
     const rows = [];
     const sorted = [...items].sort((a, b) => b.y - a.y || a.x - b.x);
     for (const item of sorted) {
-      let row = rows.find((candidate) => Math.abs(candidate.y - item.y) <= 2.5);
+      let row = rows[rows.length - 1];
+      if (row && Math.abs(row.y - item.y) > 2.5) row = null;
       if (!row) {
         row = { y: item.y, items: [] };
         rows.push(row);
       }
       row.items.push(item);
     }
-    return rows.sort((a, b) => b.y - a.y).map((row) => {
+    return rows;
+  }
+
+  function rowsFor(items) {
+    return groupRows(items).map((row) => {
       const segments = row.items.sort((a, b) => a.x - b.x);
       let text = "";
       let edge = 0;
@@ -105,15 +147,7 @@
     }));
     if (!items.length) return "";
     const middle = pageWidth / 2;
-    const byHeight = [];
-    for (const item of [...items].sort((a, b) => b.y - a.y)) {
-      let row = byHeight.find((candidate) => Math.abs(candidate.y - item.y) <= 2.5);
-      if (!row) {
-        row = { y: item.y, items: [] };
-        byHeight.push(row);
-      }
-      row.items.push(item);
-    }
+    const byHeight = groupRows(items);
     const pairedRows = byHeight.filter((row) => {
       const ordered = row.items.sort((a, b) => a.x - b.x);
       return ordered.some((item, index) => index > 0 &&
@@ -131,7 +165,7 @@
         right.push(item);
       }
     }
-    const columnTop = Math.max(...left.concat(right).map((item) => item.y));
+    const columnTop = left.concat(right).reduce((top, item) => Math.max(top, item.y), -Infinity);
     const top = spanning.filter((item) => item.y > columnTop);
     const other = spanning.filter((item) => item.y <= columnTop);
     return [...rowsFor(top), ...rowsFor(left), ...rowsFor(right), ...rowsFor(other)].join("\n");
@@ -154,17 +188,44 @@
       isEvalSupported: false,
       enableScripting: false,
     });
-    const pdf = await task.promise;
+    let timeout;
+    const deadline = new Promise((resolve, reject) => {
+      timeout = setTimeout(() => reject(new Error("PDF 解析时间过长，请拆分文档后导入")), PDF_TIMEOUT_MS);
+    });
+    const withinDeadline = (promise) => Promise.race([promise, deadline]);
     const pages = [];
+    let textLength = 0;
     try {
+      const pdf = await withinDeadline(task.promise);
+      if (pdf.numPages > MAX_PDF_PAGES) throw new Error("PDF 超过 1000 页，请拆分文档后导入");
       for (let index = 1; index <= pdf.numPages; index++) {
-        const page = await pdf.getPage(index);
-        pages.push(pdfPageText(await page.getTextContent(), page.view[2] - page.view[0]));
+        const page = await withinDeadline(pdf.getPage(index));
+        const reader = page.streamTextContent().getReader();
+        const items = [];
+        try {
+          while (true) {
+            const chunk = await withinDeadline(reader.read());
+            if (chunk.done) break;
+            for (const item of chunk.value.items) {
+              textLength += (item.str || "").length;
+              if (textLength > MAX_TEXT_LENGTH || items.length >= MAX_PAGE_ITEMS) {
+                throw new Error("PDF 文字过多，请拆分文档后导入（最多 200 万字符）");
+              }
+              items.push(item);
+            }
+          }
+          pages.push(pdfPageText({ items }, page.view[2] - page.view[0]));
+        } finally {
+          // The task's destruction below also cancels an unfinished text stream.
+          reader.releaseLock();
+          page.cleanup();
+        }
       }
+      return pages.join("\n");
     } finally {
-      await pdf.destroy();
+      clearTimeout(timeout);
+      await task.destroy();
     }
-    return pages.join("\n");
   }
 
   function splitOptions(line) {
@@ -180,7 +241,15 @@
     return parts;
   }
 
+  function choiceAnswer(value) {
+    const normalized = value.trim().replace(/^(?:选项|选|为|是)\s*/, "")
+      .replace(/^[\s（(【\[]+|[\s）)】\]。.,，]+$/g, "");
+    if (!/^[A-H](?:[A-H\s,，、/]*[A-H])?$/i.test(normalized)) return [];
+    return [...new Set((normalized.match(/[A-H]/gi) || []).map(key => key.toUpperCase()))];
+  }
+
   function parseText(text, filename) {
+    if (text.length > MAX_TEXT_LENGTH) throw new Error("文档文字超过 200 万字符，请拆分后导入");
     const questions = [];
     const warnings = [];
     const lines = text.replace(/\u00a0/g, " ").replace(/\u200b/g, "").split(/\r?\n/);
@@ -193,6 +262,7 @@
         !optionPattern.test(line) && !answerPattern.test(line) && !explanationPattern.test(line));
     const title = first && first.length <= 48 ? first : baseTitle;
     let current = null;
+    let explicitKind = false;
     let sectionKind = null;
     let phase = "stem";
     let skipped = 0;
@@ -209,7 +279,9 @@
       }
       const options = current.options;
       const keys = new Set(options.map((option) => option.key));
-      if (current.stem.trim() && options.length >= 2 && current.answer.length &&
+      if (current.stem.trim() && options.length >= 2 && keys.size === options.length &&
+          options.every(option => option.text.trim()) && current.answer.length &&
+          !(explicitKind && current.kind === "single" && current.answer.length !== 1) &&
           current.answer.every((key) => keys.has(key))) {
         if (current.kind !== "judgment") current.kind = current.answer.length > 1 || current.kind === "multiple" ? "multiple" : "single";
         current.stem = current.stem.trim();
@@ -220,14 +292,26 @@
       }
     }
 
-    for (const raw of lines) {
-      const line = raw.trim();
+    function isQuestionAfterExplanation(index, numbered) {
+      const marked = readKindMarker(numbered[2]);
+      if (marked.kind || splitOptions(marked.stem).length > 1) return true;
+      for (let next = index + 1; next < lines.length; next++) {
+        const value = lines[next].trim();
+        if (questionPattern.test(value)) return false;
+        if (answerPattern.test(value) || optionPattern.test(value)) return true;
+        if (singleSection.test(value) || multipleSection.test(value) || judgmentSection.test(value)) return false;
+      }
+      return false;
+    }
+
+    for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
+      const line = lines[lineIndex].trim();
       if (!line) continue;
       const typeLine = line.match(/^(?:题型|类型)\s*[：:]\s*(判断题|判断|是非题|单选题|多选题)\s*$/);
       const standaloneMarker = readKindMarker(line);
       const declaredKind = typeLine ? kindNames[typeLine[1]] : !standaloneMarker.stem ? standaloneMarker.kind : null;
       if (declaredKind) {
-        if (current && rawAnswer === null) current.kind = declaredKind;
+        if (current && rawAnswer === null) { current.kind = declaredKind; explicitKind = true; }
         else { finish(); current = null; sectionKind = declaredKind; }
         continue;
       }
@@ -239,7 +323,7 @@
         continue;
       }
       const numbered = line.match(questionPattern);
-      if (numbered && (!current || current.kind === "judgment" || rawAnswer !== null || !current.options.length)) {
+      if (numbered && (phase !== "explanation" || !current || isQuestionAfterExplanation(lineIndex, numbered))) {
         finish();
         const marked = readKindMarker(numbered[2]);
         const pieces = splitOptions(marked.stem);
@@ -248,6 +332,7 @@
         current = { number: Number(numbered[1]), kind: marked.kind || sectionKind || "single",
           stem: inlineOptions.length ? pieces[0] : marked.stem, options: [], answer: [], explanation: "" };
         rawAnswer = null;
+        explicitKind = Boolean(marked.kind || sectionKind);
         for (const piece of inlineOptions) {
           const option = piece.match(optionPattern);
           if (option) current.options.push({ key: option[1].toUpperCase(), text: option[2].trim() });
@@ -261,8 +346,7 @@
       if (answer) {
         const answerText = answer[1].split(/(?:答案)?解析\s*[：:]|Explanation\s*[：:]/i)[0];
         rawAnswer = answerText;
-        const prefix = answerText.match(/^\s*(?:选项|选|为|是)?\s*[（(]?\s*([A-H](?:[A-H\s,，、/]*)?)/i);
-        current.answer = prefix ? [...new Set((prefix[1].match(/[A-H]/gi) || []).map((key) => key.toUpperCase()))] : [];
+        current.answer = choiceAnswer(answerText);
         const inline = line.match(/(?:答案)?解析\s*[：:]\s*(.*)$|Explanation\s*[：:]\s*(.*)$/i);
         if (inline) {
           current.explanation = (inline[1] || inline[2] || "").trim();
@@ -284,7 +368,7 @@
       if (firstOption && (phase === "stem" || phase === "option")) {
         for (const piece of pieces) {
           const option = piece.match(optionPattern);
-          if (option && !current.options.some((item) => item.key === option[1].toUpperCase())) {
+          if (option) {
             current.options.push({ key: option[1].toUpperCase(), text: option[2].trim() });
           }
         }
@@ -307,9 +391,11 @@
   async function parseDocument(file) {
     const extension = (file.name || "").split(".").pop().toLowerCase();
     if (!["docx", "pdf"].includes(extension)) throw new Error("仅支持 DOCX 和 PDF 文件");
+    if (file.size > MAX_FILE_BYTES) throw new Error("文件超过 20 MB，请拆分文档后导入");
     let text;
     try {
       const buffer = await file.arrayBuffer();
+      if (buffer.byteLength > MAX_FILE_BYTES) throw new Error("文件超过 20 MB，请拆分文档后导入");
       text = extension === "docx" ? await docxText(buffer) : await pdfText(buffer);
     } catch (error) {
       if (error.message && /缺少|损坏|不受支持/.test(error.message)) throw error;
