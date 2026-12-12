@@ -10,6 +10,7 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-65728c" alt="Apache 2.0 许可证" /></a>
   </p>
   <p>
+    <a href="https://github.com/zhlio/shiti/releases/latest">下载 APK</a> ·
     <a href="#核心功能">核心功能</a> ·
     <a href="#界面预览">界面预览</a> ·
     <a href="#安装与使用">安装与使用</a> ·
@@ -76,7 +77,11 @@
 
 ## 安装与使用
 
-运行要求：**Android 8.0 及以上**。可按下方的[源码构建](#源码构建)步骤生成 APK。
+运行要求：**Android 8.0 及以上**。
+
+- [下载最新版本](https://github.com/zhlio/shiti/releases/latest)
+- [直接下载拾题 1.4.6 APK](https://github.com/zhlio/shiti/releases/download/v1.4.6/shiti-1.4.6.apk)
+- 也可按[源码构建](#源码构建)步骤自行生成 APK。
 
 1. 将 `shiti.apk` 传到手机，打开安装；首次安装时按手机提示允许当前文件管理器安装应用。
 2. 启动拾题，可先体验内置测试题库，或点击“导入题库”选择自己的文件。
@@ -193,13 +198,23 @@ node tests/layout.cjs --copy-guard
 | PDF 解析 | PDF.js，读取文字层并整理题目 |
 | 自动化检查 | Node.js 与 Chromium 界面测试 |
 
-```text
-android/          Android 容器、资源与安装信息
-static/           离线页面、业务逻辑、文档解析及内置测试题库
-scripts/          APK 构建与测试题库生成脚本
-tests/            答题、存储、导入与界面检查
-docs/             界面预览、交互规范与版本记录
-```
+### 项目结构与文件职责
+
+| 目录 / 文件 | 用途 |
+| --- | --- |
+| [android/](android/README.md) | Android 容器、系统返回、文件选择、图标及安装信息 |
+| [static/app.js](static/app.js) | 练习与考试流程、分组答题卡、错题和收藏、应用内弹窗 |
+| [static/importer.js](static/importer.js) | 在本机解析 DOCX / PDF，识别题型、选项、答案和解析 |
+| [static/storage.js](static/storage.js) | 保存题库、答题进度、错题、收藏和考试记录 |
+| [static/theme.js](static/theme.js) | 日间、夜间、跟随系统及外观偏好同步 |
+| [static/styles.css](static/styles.css) | 统一的卡片、按钮、提示配色和手机 / 平板布局 |
+| [static/builtin-test-bank.js](static/builtin-test-bank.js) | 75 道内置功能测试题 |
+| [static/vendor/](static/vendor/) | DOCX / PDF 解析依赖、字符映射及其许可文件 |
+| [scripts/](scripts/README.md) | 构建 APK，生成内置测试题库和 DOCX 测试文件 |
+| [tests/](tests/README.md) | 答题、旧版 WebView、存储、导入与实际界面检查 |
+| [docs/](docs/README.md) | 版本记录、界面截图和 UI 交互规范 |
+| [AGENTS.md](AGENTS.md) | 离线架构、开发约束与改动校验要求 |
+| [LICENSE](LICENSE) | Apache License 2.0 开源许可 |
 
 ## 问题反馈
 
