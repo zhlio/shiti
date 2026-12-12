@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.venv/
+data/
+.pytest_cache/
+node_modules/
+android/debug.keystore
+android/build/
+*.apk
+*.apk.idsig
+*.keystore
+*.jks
+*.docx
+*.pdf

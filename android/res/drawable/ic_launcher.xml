@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- The web .brand-mark is 35 x 35; scale it to a 78 x 78 launcher mark. -->
+    <group android:pivotX="54" android:pivotY="54" android:rotation="-7">
+        <group android:translateX="15" android:translateY="15"
+            android:scaleX="2.2285714" android:scaleY="2.2285714">
+            <path
+                android:fillColor="#6473F6"
+                android:pathData="M11,0 L24,0 C30.075,0 35,4.925 35,11 L35,24 C35,30.075 30.075,35 24,35 L11,35 C4.925,35 0,30.075 0,24 L0,11 C0,4.925 4.925,0 11,0 Z" />
+            <!-- CSS align-items:center places the first bar +4px and third -4px. -->
+            <group android:pivotX="9.5" android:pivotY="21.5" android:rotation="17">
+                <path
+                    android:fillColor="#FFFFFF"
+                    android:pathData="M9.5,15.5 C10.881,15.5 12,16.619 12,18 L12,25 C12,26.381 10.881,27.5 9.5,27.5 C8.119,27.5 7,26.381 7,25 L7,18 C7,16.619 8.119,15.5 9.5,15.5 Z" />
+            </group>
+            <group android:pivotX="17.5" android:pivotY="17.5" android:rotation="17">
+                <path
+                    android:fillColor="#FFFFFF"
+                    android:pathData="M17.5,7.5 C18.881,7.5 20,8.619 20,10 L20,25 C20,26.381 18.881,27.5 17.5,27.5 C16.119,27.5 15,26.381 15,25 L15,10 C15,8.619 16.119,7.5 17.5,7.5 Z" />
+            </group>
+            <group android:pivotX="25.5" android:pivotY="13.5" android:rotation="17">
+                <path
+                    android:fillColor="#FFFFFF"
+                    android:pathData="M25.5,8 C26.881,8 28,9.119 28,10.5 L28,16.5 C28,17.881 26.881,19 25.5,19 C24.119,19 23,17.881 23,16.5 L23,10.5 C23,9.119 24.119,8 25.5,8 Z" />
+            </group>
+        </group>
+    </group>
+</vector>

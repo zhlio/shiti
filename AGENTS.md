@@ -1,0 +1,28 @@
+# 拾题开发约束
+
+本项目是离线 Android 刷题 App。Android `MainActivity` 只加载 APK 内的 `static/` 页面；题库、答题进度和外观偏好保存在手机本地。改动应保持这一使用方式。
+
+按用户最新要求，本版本内置 75 道测试题（45 单选、15 多选、15 判断），首次安装或升级仅导入一次；保留已有题库和记录，删除内置库后不自动重建。其他自动化测试数据不打包。
+
+永久错题库与错题重练分别保存记录。永久库收录曾经答错的题，练对不自动删除；库内练习统计独立，不改变普通练习记录或错题重练的连对次数。原错题重练仍按连续答对 3 次移出。
+
+## 界面与交互
+
+- 新页面、新控件先阅读 [docs/UI_STYLE_GUIDE.md](docs/UI_STYLE_GUIDE.md)，沿用现有拾题的紫蓝强调色、卡片和按钮，不建立另一套视觉语言。
+- 每个新增页面和弹窗都要覆盖浅色、深色以及宽度 320px 的手机屏幕。文字、操作按钮和关闭方式在这些状态下都必须可用。
+- 业务交互使用应用内 `.ui-dialog`，统一走 `openAppDialog`、`renderAppDialog`、`closeAppDialog`。不要在业务页面调用原生 `alert`、`confirm`、`prompt`，也不要用原生 `select` 呈现外观或操作菜单。Android 系统文件选择器用于 DOCX/PDF 导入，可以保留。
+- 弹窗开关与主题切换不得清掉滚动位置、已选答案、未提交答案或考试状态。关闭弹窗后恢复先前焦点；Esc 和 Android 返回键先关闭弹窗。
+- Android 返回键和系统返回手势统一调用 `ShitiNavigation.back()`：先处理弹窗、导入、侧栏，再返回总览；仅在总览连续两次返回时退出。返回总览不得自动交卷或清空本轮作答，需保留继续入口。
+
+## 改动校验
+
+- 修改答题、弹窗或导入行为时，运行 `node tests/smoke.cjs`；修改外观或系统主题同步时，运行 `node tests/theme.cjs`。新增行为应补能验证用户结果的测试。
+- 修改答题进度保存或交卷时，同时运行 `node tests/smoke.cjs --legacy-webview` 和 `node tests/layout.cjs --submission`。不能直接依赖旧版 Android WebView 缺少的 `structuredClone`；学习记录必须保持独立副本。
+- 修改题库保存、重命名或删除时，运行 `node tests/storage.cjs`；重命名必须保留题库 ID、题目 ID、错题记录、收藏和考试记录。
+- Android 代码用 SDK 23 编译，避免直接引用更高 API 的常量或方法。项目使用旧版 `dx`，Java 代码不要使用 lambda。
+- 交付 APK 前运行 `bash scripts/build-apk.sh`，确认脚本完成签名并通过 `apksigner verify --verbose /tmp/shiti.apk`。版本更新需同步递增 Manifest 的 `versionCode` 和 `versionName`。
+
+## 项目说明
+
+- 当前版本为 1.4.6。版本更新时，Manifest、README 与更新记录保持一致。
+- 项目介绍保持产品使用说明，不加入其他产品的参考说明或内部发布流程。
