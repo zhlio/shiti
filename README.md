@@ -22,7 +22,7 @@
 
 拾题是一款用于个人复习的离线 Android 刷题 App。支持导入 DOCX 和带文字层的 PDF，将试题整理为单选题、多选题和判断题，并提供练习、解析、错题复习与考试评分。
 
-题库解析、答题和记录保存均在手机本地完成，不需要服务器或账号。当前版本 **1.4.7**，内置 **75 道功能测试题：45 道单选、15 道多选、15 道判断**，安装后即可体验。
+题库解析、答题和记录保存均在手机本地完成，不需要服务器或账号。当前版本 **1.4.7**，内置 **75 道示例题：45 道单选、15 道多选、15 道判断**，安装后即可体验。
 
 ## 核心功能
 
@@ -205,16 +205,19 @@ node tests/layout.cjs --copy-guard
 | 目录 / 文件 | 用途 |
 | --- | --- |
 | [android/](android/README.md) | Android 容器、系统返回、文件选择、图标及安装信息 |
-| [static/app.js](static/app.js) | 练习与考试流程、分组答题卡、错题和收藏、应用内弹窗 |
+| [static/app.js](static/app.js) | 事件处理、导航、焦点与滚动，协调答题、界面和存储 |
+| [static/study-model.js](static/study-model.js) | 答题状态、组卷、判分、错题与收藏规则，不依赖界面和存储 |
+| [static/views.js](static/views.js) | 页面、答题卡和弹窗模板，只读取状态 |
+| [static/study-repository.js](static/study-repository.js) | 进度快照、保存队列、失败重试与题库操作 |
 | [static/importer.js](static/importer.js) | 在本机解析 DOCX / PDF，识别题型、选项、答案和解析 |
 | [static/storage.js](static/storage.js) | 保存题库、答题进度、错题、收藏和考试记录 |
 | [static/theme.js](static/theme.js) | 日间、夜间、跟随系统及外观偏好同步 |
 | [static/styles.css](static/styles.css) | 统一的卡片、按钮、提示配色和手机 / 平板布局 |
-| [static/builtin-test-bank.js](static/builtin-test-bank.js) | 75 道内置功能测试题 |
+| [static/builtin-test-bank.js](static/builtin-test-bank.js) | 75 道内置示例题 |
 | [static/vendor/](static/vendor/) | DOCX / PDF 解析依赖、字符映射及其许可文件 |
 | [scripts/](scripts/README.md) | 构建 APK，生成内置测试题库和 DOCX 测试文件 |
 | [tests/](tests/README.md) | 答题、旧版 WebView、存储、导入与实际界面检查 |
-| [docs/](docs/README.md) | 版本记录、界面截图和 UI 交互规范 |
+| [docs/](docs/README.md) | 架构审计、版本记录、界面截图和 UI 交互规范 |
 | [AGENTS.md](AGENTS.md) | 离线架构、开发约束与改动校验要求 |
 | [LICENSE](LICENSE) | Apache License 2.0 开源许可 |
 

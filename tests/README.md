@@ -4,6 +4,7 @@
 
 | 命令 | 验证内容 |
 | --- | --- |
+| `node tests/modules.cjs` | 独立模型、只读渲染、快照与删除竞态，无 DOM 或存储全局依赖 |
 | `node tests/smoke.cjs` | 练习、考试、弹窗、错题与收藏、判断题和内置题库安装 |
 | `node tests/smoke.cjs --legacy-webview` | 缺少 `structuredClone` 时的答题与记录保存 |
 | `node tests/storage.cjs` | localStorage 回退路径下的保存与重命名，不替代 IndexedDB 界面检查 |
@@ -20,7 +21,7 @@
 | `node tests/layout.cjs --copy-guard` | 导入说明可复制，其他页面限制复制，输入和长按重命名可用 |
 | `node tests/layout.cjs --judgment` | 内置题库、DOCX 导入、判断题评分及可滚动导入示例 |
 | `node tests/menu-layout.cjs` | 手机横屏与平板侧栏布局 |
-| `node tests/selection.cjs` | 选择答案时保留未操作选项节点、焦点和滚动位置 |
+| `node tests/selection.cjs` | 选择答案时保留节点、焦点和滚动；导入面板三种关闭方式恢复焦点；结果导航 |
 
 `security.cjs` 还需 JDK 17 与 Android SDK Platform 23；可通过 `ANDROID_JAR` 指定 SDK。安全检查使用本机临时 HTTP 服务与虚构文档。
 

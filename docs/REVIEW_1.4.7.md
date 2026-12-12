@@ -21,6 +21,14 @@
 | 构建 | 失败构建可能影响旧输出，临时目录未清理 | 校验成功后替换 APK，成功/失败均清理临时文件 |
 | 测试清理 | 浏览器未退出就删除目录，偶发 ENOTEMPTY | 共享退出清理函数，等待进程结束后删除目录，受影响测试复验通过 |
 
+## 模块拆分与设计审计
+
+新增 `study-model.js`、`views.js`、`study-repository.js`，将答题规则、只读渲染与快照/队列/重试从 `app.js` 分离。控制器继续管理事件、焦点、滚动与模块协调。结果页渲染不再改写业务状态，错题库模板不再依赖控制器全局辅助函数。
+
+本轮另修复大题库组卷展开参数超限、删除与迟到写入竞态、删除后列表读取失败仍可操作旧题库、导入面板关闭丢失焦点及结果页导航高亮错误。内置 75 道示例题库保留，额外回归题目与文档仅用于独立测试。
+
+设计结论与明确的后续范围见 [架构与设计审计](ARCHITECTURE.md)。
+
 ## 导入边界
 
 单文件最多 20 MiB（界面标作 20 MB）；DOCX 正文解压最多 16 MiB；提取文字最多 200 万字符。PDF 最多 1000 页、单页 5 万文本片段，解析超时 120 秒。超限时提示拆分，不创建半成品题库。
@@ -49,6 +57,8 @@ DOCX 样例解码时间为 32.99 → 35.16 ms，该项收益是减少内存副�
 
 ## 验证
 
+- `node tests/modules.cjs`：无 DOM 的独立模块测试，覆盖只读渲染、快照隔离、判分、错题规则、13 万题组卷、写入顺序及删除竞态。
+
 - `node tests/smoke.cjs` 与 `--legacy-webview`：各答题模式、错题统计、题型、弹窗、竞态及保存失败恢复。
 - `node tests/storage.cjs`、`node tests/storage-browser.cjs`：回退存储、真实 IndexedDB、副本隔离、重命名、重启保留、失败回滚、删除隔离。
 - `node tests/importer.cjs`、`node tests/import-security.cjs`：虚构 DOCX/PDF 的真实导入、三种题型、双栏 PDF、后台 Worker 与兼容回退、损坏文件、压缩正文超限、伪造 ZIP 大小及失败后再导入；另覆盖解析库按需加载、并发去重、加载失败重试，以及 300 道中文与 emoji 跨解压块内容一致性。
@@ -57,9 +67,11 @@ DOCX 样例解码时间为 32.99 → 35.16 ms，该项收益是减少内存副�
 - `node tests/layout.cjs` 及 `--submission`、`--answer-map`、`--feedback-colors`、`--copy-guard`、`--judgment`、`--wrong-library`，以及 `menu-layout.cjs`、`selection.cjs`：10 组整合检查（含 theme）通过。
 - `node tests/build.cjs`：模拟编译、签名、校验失败，确认旧 APK 保留及临时文件清理。
 
+模块拆分后的 19 条检查命令已全部通过。其中错题库界面检查首次仍调用旧全局统计函数，更新为模型接口后复验通过；选择稳定性检查增加 18 组导入关闭与 14 组结果导航场景。
+
 本轮未进行小米等实体手机测试；厂商文件选择器、工作资料授权与系统返回手势仍需安装包实测。
 
-APK 由 JDK 17 / SDK 23 构建，版本为 1.4.7（versionCode 16），`apksigner verify --verbose` 通过；证书与已发布 1.4.6 相同，内置资源逐项与本次源码一致。
+APK 由 JDK 17 / SDK 23 构建，版本为 1.4.7（versionCode 17），`apksigner verify --verbose` 通过；证书与已发布 1.4.6 相同，内置资源逐项与本次源码一致。
 
 ## 依赖安全说明
 

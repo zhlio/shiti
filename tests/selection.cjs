@@ -1,4 +1,4 @@
-// Real layout check: SHITI_CHROME_BIN=/path/to/chrome-headless-shell node tests/layout.cjs
+// Real layout check: SHITI_CHROME_BIN=/path/to/chrome-headless-shell node tests/selection.cjs
 // Uses a fresh browser profile and a fictional bank; no test questions ship in the app.
 const assert = require('node:assert/strict');
 const { closeBrowser } = require('./browser-process.cjs');
@@ -102,6 +102,83 @@ const question = {kind:'multiple', stem:'请选择甲、乙、丙。', options:
 const bank = {id:'selection-fiction', title:'选择状态回归测试', questions:[question,
   {...question, kind:'single', stem:'请选择乙。', answer:['B']}]};
 
+async function prepareReviewSession(evaluate, mode, theme) {
+  await evaluate(`(async () => {
+    await repository.whenIdle();
+    const bank=await StudyStorage.getBank('selection-fiction');
+    const id=bank.questions[0].id;
+    await StudyStorage.saveProgress(bank.id, {answers:{},wrongMap:{[id]:{streak:0}},
+      wrongArchive:{[id]:{attempts:0,correctAttempts:0}},bookmarks:[id],lastIndex:0,exams:[]});
+    await loadBank(bank.id);
+    ShitiTheme.setPreference('${theme}');
+  })()`);
+  if (mode === 'exam' || mode === 'random') {
+    await evaluate(`document.querySelector('[data-action="open-${mode}-setup"]').click();
+      document.querySelector('[name="singleCount"]').value=0;
+      document.querySelector('[name="multipleCount"]').value=1;
+      document.querySelector('[name="judgmentCount"]').value=0;
+      document.querySelector('[data-action="start-${mode}"]').click();`);
+  } else {
+    await evaluate(`document.querySelector('[data-action="start-${mode}"]').click();`);
+  }
+}
+
+async function checkImportReturnAndResultNavigation(evaluate, send) {
+  for (const theme of ['light','dark']) {
+    for (const mode of ['practice','random','exam']) {
+      for (const close of ['button','escape','android']) {
+        await prepareReviewSession(evaluate, mode, theme);
+        const before=await evaluate(`(() => {
+          document.querySelector('.option[data-key="A"]').click();
+          document.querySelector('.option[data-key="C"]').click();
+          scrollTo({top:120,behavior:'instant'});
+          const trigger=document.querySelector('.topbar-upload');
+          trigger.focus({preventScroll:true});
+          const snapshot={scroll:scrollY,index:state.index,questionId:currentQuestion().id,
+            responses:JSON.stringify(state.responses),revealed:JSON.stringify(state.revealed),
+            progress:JSON.stringify(state.progress)};
+          trigger.click();
+          return snapshot;
+        })()`);
+        assert.equal(await evaluate('state.dialog?.type'),'import-guide');
+        await evaluate(`document.querySelector('[data-action="confirm-dialog"]').click()`);
+        assert.deepEqual(await evaluate(`({open:state.importOpen,focus:document.activeElement.id})`),
+          {open:true,focus:'upload-zone'});
+        if (close==='button') await evaluate(`document.querySelector('.modal-close').click()`);
+        else if (close==='android') assert.equal(await evaluate('ShitiNavigation.back()'),true);
+        else {
+          await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+          await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+        }
+        const after=await evaluate(`({scroll:scrollY,index:state.index,questionId:currentQuestion().id,
+          responses:JSON.stringify(state.responses),revealed:JSON.stringify(state.revealed),
+          progress:JSON.stringify(state.progress),view:state.view,open:state.importOpen,
+          focus:document.activeElement.classList.contains('topbar-upload'),
+          selected:[...document.querySelectorAll('.option.selected')].map(option=>option.dataset.key),
+          answerShown:!!document.querySelector('.answer-panel')})`);
+        const label=theme+' '+mode+' '+close;
+        assert.equal(after.open,false,label+': import panel closed');
+        assert.equal(after.focus,true,label+': focus restored to the original import action');
+        assert.ok(Math.abs(after.scroll-before.scroll)<2,label+': scroll preserved');
+        assert.equal(after.view,mode,label+': remains in the same exercise');
+        for(const key of ['index','questionId','responses','revealed','progress']) assert.equal(after[key],before[key],label+': '+key+' preserved');
+        assert.deepEqual(after.selected,['A','C'],label+': unsubmitted choices preserved');
+        assert.equal(after.answerShown,false,label+': closing import never submits the answer');
+      }
+      console.log(`import return ${theme} ${mode}: button, Escape and Android Back preserve focus, scroll and unsubmitted choices`);
+    }
+    for(const [mode,nav] of Object.entries({practice:'practice',random:'random-setup',exam:'exam-setup',
+      memorize:'memorize',archive:'archive',wrong:'practice',bookmarks:'practice'})) {
+      await prepareReviewSession(evaluate,mode,theme);
+      await evaluate('finishSession(true)');
+      assert.equal(await evaluate('state.view'),'results');
+      assert.deepEqual(await evaluate(`[...document.querySelectorAll('.main-nav .nav-item.active')].map(item=>item.dataset.view)`),
+        [nav],theme+' '+mode+': result highlights its own navigation entry');
+    }
+    console.log(`result navigation ${theme}: practice, random, exam, memorize, archive, wrong and bookmarks OK`);
+  }
+}
+
 async function run() {
   const {browser,profile,socket} = await launchBrowser();
   const {send,evaluate} = client(socket);
@@ -116,7 +193,7 @@ async function run() {
     for (const theme of ['light','dark']) {
       for (const mode of ['practice','random','exam']) {
         await evaluate(`(async()=>{
-          await progressWrite;
+          await repository.whenIdle();
           await StudyStorage.saveProgress('selection-fiction',{answers:{},wrongMap:{},bookmarks:[],lastIndex:0,exams:[]});
           await loadBank('selection-fiction');
           ShitiTheme.setPreference('${theme}');
@@ -176,12 +253,13 @@ async function run() {
           else document.querySelector('[data-action=submit-answer]').click();
         })()`);
         assert.equal(await evaluate(`state.mode==='exam'?state.view==='results':!!document.querySelector('.answer-panel.right-panel')`),true);
-        const saved=await evaluate(`(async()=>{await progressWrite;return (await StudyStorage.getProgress('selection-fiction')).answers[window.chosenQuestionId];})()`);
+        const saved=await evaluate(`(async()=>{await repository.whenIdle();return (await StudyStorage.getProgress('selection-fiction')).answers[window.chosenQuestionId];})()`);
         assert.equal(saved.correct,true);
         assert.deepEqual(saved.selected.sort(),['A','B','C']);
         console.log(`selection ${theme} ${mode}: stable option E, focus/scroll, toggle, map and grading OK`);
       }
     }
+    await checkImportReturnAndResultNavigation(evaluate, send);
   } finally { socket.close(); await closeBrowser(browser, profile); }
 }
 run().catch(error=>{console.error(error);process.exitCode=1;});

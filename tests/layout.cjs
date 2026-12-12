@@ -134,7 +134,7 @@ async function checkSubmissions(evaluate, send) {
     await evaluate(`window.structuredClone = ${legacy ? 'undefined' : 'window.nativeCloneForTest'}`);
     for (const mode of ['random', 'practice', 'exam']) {
       await evaluate(`(async () => {
-        await progressWrite;
+        await repository.whenIdle();
         await StudyStorage.saveProgress('layout-fiction', {
           answers: {}, bookmarks: [], wrongMap: {}, lastIndex: 0, exams: [],
         });
@@ -179,7 +179,7 @@ async function checkSubmissions(evaluate, send) {
         await swipeToFinish();
         await evaluate(`document.querySelector('[data-action=confirm-dialog]').click()`);
         assert.equal(await evaluate('state.view'), 'results', `${mode}: confirm shows results`);
-        const saved = await evaluate(`(async () => { await progressWrite;
+        const saved = await evaluate(`(async () => { await repository.whenIdle();
           return !!(await StudyStorage.getProgress('layout-fiction'))?.answers[${JSON.stringify(finalQuestionId)}]; })()`);
         assert.equal(saved, true, `${mode}: final answer is saved`);
         console.log(`final swipe ${legacy ? 'legacy' : 'current'} ${mode}: confirmation, cancel, result and save OK`);
@@ -193,7 +193,7 @@ async function checkSubmissions(evaluate, send) {
         await evaluate(`document.querySelector('[data-action=submit-answer]').click()`);
       }
       const result = await evaluate(`(async () => {
-        await progressWrite;
+        await repository.whenIdle();
         return {
           cloneAvailable: typeof window.structuredClone === 'function',
           visible: ${mode === 'exam' ? "state.view === 'results' && !!document.querySelector('.results-page')" : "!!document.querySelector('.answer-panel')"},
@@ -217,7 +217,7 @@ async function checkSubmissions(evaluate, send) {
 async function checkWrongLibrary(evaluate, send) {
   for (const theme of ['light', 'dark']) {
     await evaluate(`(async () => {
-      await progressWrite;
+      await repository.whenIdle();
       ShitiTheme.setPreference('${theme}');
       const bank = await StudyStorage.getBank('layout-fiction');
       const [first, second] = bank.questions;
@@ -246,25 +246,25 @@ async function checkWrongLibrary(evaluate, send) {
         'archive practice must not advance or clear the retry streak');
       assert.equal(await evaluate(`document.querySelector('[data-wrong-count]').textContent`), '2');
       if (index < 2) {
-        assert.equal(await evaluate('stats().practiced'), 0, 'archive attempts must not alter normal practice totals');
+        assert.equal(await evaluate('study.stats().practiced'), 0, 'archive attempts must not alter normal practice totals');
         assert.doesNotMatch(await evaluate(`document.querySelector('.question-card').textContent`), /错题连对|自动移出/);
       }
       await evaluate('ShitiNavigation.back()');
     }
     assert.match(await evaluate(`document.querySelector('${homeEntry}').textContent`), /永久收录 2 道错题/);
     assert.match(await evaluate(`document.querySelector('${homeEntry}').textContent`), /累计 4 次/);
-    assert.equal(await evaluate('archiveStats().attempts'), 4);
-    assert.equal(await evaluate('archiveStats().practiced'), 1);
-    assert.equal(await evaluate('archiveStats().accuracy'), 100);
+    assert.equal(await evaluate('study.archiveStats().attempts'), 4);
+    assert.equal(await evaluate('study.archiveStats().practiced'), 1);
+    assert.equal(await evaluate('study.archiveStats().accuracy'), 100);
     assert.match(await evaluate(`document.querySelector('${oldEntry}').textContent`), /1 题/);
-    assert.equal(await evaluate('stats().practiced'), 1, 'only retry practice contributes to normal learning totals');
-    assert.equal(await evaluate('stats().correct'), 1);
+    assert.equal(await evaluate('study.stats().practiced'), 1, 'only retry practice contributes to normal learning totals');
+    assert.equal(await evaluate('study.stats().correct'), 1);
     assert.equal(await evaluate('state.progress.exams.length'), 0);
     assert.equal(await evaluate('JSON.stringify(state.questions)'), originalQuestions);
-    await evaluate(`(async () => { await progressWrite; await loadBank('layout-fiction'); })()`);
+    await evaluate(`(async () => { await repository.whenIdle(); await loadBank('layout-fiction'); })()`);
     assert.equal(await evaluate(`state.progress.wrongMap[${JSON.stringify(firstId)}] ?? null`), null, 'retry removal persists');
     assert.equal(await evaluate('Object.keys(state.progress.wrongArchive).length'), 2, 'archive persists after retry removal and reload');
-    assert.equal(await evaluate('archiveStats().attempts'), 4);
+    assert.equal(await evaluate('study.archiveStats().attempts'), 4);
     await evaluate(`document.querySelector('${homeEntry}').scrollIntoView({block: 'center'})`);
     const bounds = await evaluate(`(() => {
       const box = document.querySelector('${homeEntry}').getBoundingClientRect();
@@ -483,7 +483,7 @@ async function checkJudgment(evaluate, send) {
     assert.equal(await evaluate('JSON.stringify(state.responses)'),snapshot.answers);
     console.log(`judgment + import guide 320px ${theme}: groups, scoring, Chinese answers, scrollable valid examples, dialog cancel/back and resume OK`);
   }
-  await evaluate(`(async()=>{await progressWrite;await StudyStorage.renameBank('builtin-test-75-v1','保留我改过的名称');await boot();})()`);
+  await evaluate(`(async()=>{await repository.whenIdle();await StudyStorage.renameBank('builtin-test-75-v1','保留我改过的名称');await boot();})()`);
   assert.equal(await evaluate('state.bank.title'),'保留我改过的名称');
   assert.equal(await evaluate('state.banks.length'),1);
   await evaluate(`(async()=>{await deleteBank('builtin-test-75-v1');await boot();})()`);
@@ -507,7 +507,7 @@ async function checkGroupedAnswerCard(evaluate, send) {
     await evaluate(`ShitiTheme.setPreference('${theme}')`);
     for (const mode of ['practice', 'memorize', 'random', 'exam', 'wrong', 'archive', 'bookmarks']) {
       await evaluate(`(async () => {
-        await progressWrite;
+        await repository.whenIdle();
         const bank = await StudyStorage.getBank('grouped-map');
         await StudyStorage.saveProgress(bank.id, {answers:{},exams:[],lastIndex:0,
           bookmarks:bank.questions.map(q=>q.id),
@@ -622,7 +622,7 @@ async function checkAnswerFeedbackColors(evaluate, send) {
     for(const mode of ['archive','practice','random','wrong','bookmarks','exam','memorize']) {
       for(const correct of mode==='memorize'?[true]:[true,false]) {
         await evaluate(`(async()=>{
-          await progressWrite;
+          await repository.whenIdle();
           const bank=await StudyStorage.getBank('feedback-colors');
           await StudyStorage.saveProgress(bank.id,{answers:{},exams:[],lastIndex:0,
             bookmarks:bank.questions.map(q=>q.id),
@@ -742,7 +742,7 @@ async function run() {
       await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true });
       await evaluate(`(async () => {
         window.ShitiTheme.setPreference(${JSON.stringify(theme)});
-        await progressWrite;
+        await repository.whenIdle();
         const bank = await StudyStorage.getBank('layout-fiction');
         await StudyStorage.saveProgress(bank.id, {
           answers: {}, bookmarks: [bank.questions[0].id, bank.questions[1].id],

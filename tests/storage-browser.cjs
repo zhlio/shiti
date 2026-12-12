@@ -155,7 +155,7 @@ async function run() {
     assert.deepEqual(await evaluate("StudyStorage.getProgress('storage-idb')"), before.progress);
     const deleted = await evaluate(`(async () => {
       await loadBank('storage-idb'); startSession('practice'); retryQuestion(); updateSelection('A'); submitAnswer();
-      await deleteBank('storage-idb'); await progressWrite;
+      await deleteBank('storage-idb'); await repository.whenIdle();
       return { bank:await StudyStorage.getBank('storage-idb'), progress:await StudyStorage.getProgress('storage-idb'),
         untouched:await StudyStorage.getBank('untouched'), current:state.bank.id };
     })()`);

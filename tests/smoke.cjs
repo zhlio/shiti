@@ -15,7 +15,8 @@ const bankData = {
     answer: index < 12 ? ['B'] : ['A', 'B'], explanation: '用于验证答题流程的虚构题目。',
   })),
 };
-const appSource = fs.readFileSync(path.join(root, 'static/app.js'), 'utf8');
+const appSource = ['study-model.js', 'study-repository.js', 'views.js', 'app.js']
+  .map(name => fs.readFileSync(path.join(root, 'static', name), 'utf8')).join('\n');
 assert.doesNotMatch(appSource, /\b(?:window\.)?(?:alert|confirm|prompt)\s*\(/, 'use the app dialog rather than native dialogs');
 assert.equal(fs.existsSync(path.join(root, 'static/sample-bank.js')), false, 'the app must not bundle a question bank');
 assert.doesNotMatch(fs.readFileSync(path.join(root, 'static/index.html'), 'utf8'), /sample-bank/);
@@ -917,7 +918,7 @@ vm.runInContext(appSource +
   };
   await storage.saveProgress('archive-history', structuredClone(legacyProgress));
   await context.testApp.loadBank('archive-history');
-  await vm.runInContext('progressWrite', context);
+  await vm.runInContext('repository.whenIdle()', context);
   const archivedIds = ['archive-history:1', 'archive-history:2'];
   assert.deepEqual(Object.keys(state.progress.wrongArchive).sort(), archivedIds,
     'migration includes active recovery questions and historical wrong answers, not correct-only questions');
@@ -927,10 +928,10 @@ vm.runInContext(appSource +
     wrongMap: state.progress.wrongMap, bookmarks: state.progress.bookmarks,
     lastIndex: state.progress.lastIndex, exams: state.progress.exams });
   const ordinaryBeforeArchive = ordinaryRecord();
-  const ordinaryStatsBeforeArchive = JSON.stringify(vm.runInContext('stats()', context));
+  const ordinaryStatsBeforeArchive = JSON.stringify(vm.runInContext('study.stats()', context));
   assert.match(appElement.innerHTML, /data-action="nav" data-view="archive"/);
   assert.match(appElement.innerHTML, /data-action="start-archive"/);
-  assert.deepEqual(JSON.parse(JSON.stringify(vm.runInContext('archiveStats()', context))),
+  assert.deepEqual(JSON.parse(JSON.stringify(vm.runInContext('study.archiveStats()', context))),
     { count: 2, practiced: 0, attempts: 0, accuracy: 0 });
   clickAction('nav', { view: 'archive' });
   assert.equal(state.mode, 'archive');
@@ -983,14 +984,14 @@ vm.runInContext(appSource +
   assert.equal(state.progress.wrongArchive[archiveSecond.id].lastAnswer.correct, true);
   assert.deepEqual(Array.from(state.progress.wrongArchive[archiveSecond.id].lastAnswer.selected), archiveSecond.answer);
   assert.equal(ordinaryRecord(), ordinaryBeforeArchive);
-  assert.equal(JSON.stringify(vm.runInContext('stats()', context)), ordinaryStatsBeforeArchive,
+  assert.equal(JSON.stringify(vm.runInContext('study.stats()', context)), ordinaryStatsBeforeArchive,
     'archive practice does not change overview ordinary statistics');
-  assert.deepEqual(JSON.parse(JSON.stringify(vm.runInContext('archiveStats()', context))),
+  assert.deepEqual(JSON.parse(JSON.stringify(vm.runInContext('study.archiveStats()', context))),
     { count: 2, practiced: 2, attempts: 5, accuracy: 80 });
   const archiveAfterFinish = JSON.stringify(state.progress.wrongArchive);
   finishSession();
   assert.equal(JSON.stringify(state.progress.wrongArchive), archiveAfterFinish);
-  await vm.runInContext('progressWrite', context);
+  await vm.runInContext('repository.whenIdle()', context);
   await context.testApp.loadBank('archive-history');
   assert.equal(JSON.stringify(state.progress.wrongArchive), archiveAfterFinish,
     'archive attempts and retained questions survive loading the bank again');
@@ -1026,7 +1027,7 @@ vm.runInContext(appSource +
     assert.ok(state.progress.wrongArchive[collectedId], 'ordinary recovery never deletes the permanent archive entry');
     assert.equal(JSON.stringify(state.progress.wrongArchive[collectedId]), archiveEntryBeforeRecovery,
       'ordinary recovery does not contribute to archive practice statistics');
-    await vm.runInContext('progressWrite', context);
+    await vm.runInContext('repository.whenIdle()', context);
     await context.testApp.loadBank(bankId);
     assert.equal(state.progress.wrongMap[collectedId], undefined);
     assert.ok(state.progress.wrongArchive[collectedId]);
@@ -1144,7 +1145,7 @@ vm.runInContext(appSource +
   updateSelection('A'); submitAnswer();
   assert.equal(JSON.stringify(state.progress.answers), mainJudgmentRecord);
   assert.ok(state.progress.wrongArchive[ordinaryJudgment.id]);
-  await vm.runInContext('progressWrite', context);
+  await vm.runInContext('repository.whenIdle()', context);
   await context.testApp.loadBank('judgment-flow');
   startSession('practice');
   assert.deepEqual(Array.from(state.responses[ordinaryJudgment.id]), ['A']);
@@ -1179,7 +1180,7 @@ vm.runInContext(appSource +
     }
     return originalSaveBank(bank);
   };
-  await vm.runInContext('progressWrite', context);
+  await vm.runInContext('repository.whenIdle()', context);
   await context.testApp.boot();
   assert.equal(builtinSaves, 1);
   assert.equal(local.get(builtinKey), '1');
@@ -1211,7 +1212,7 @@ vm.runInContext(appSource +
   storage.saveBank = originalSaveBank;
   delete context.window.ShitiBuiltinBank;
   // Delayed storage must never replace newer in-memory learning records.
-  await vm.runInContext('progressWrite', context);
+  await vm.runInContext('repository.whenIdle()', context);
   await context.testApp.loadBank('judgment-flow');
   startSession('practice'); state.index = 0; retryQuestion();
   const delayedQuestion = state.sessionQuestions[0];
@@ -1228,7 +1229,7 @@ vm.runInContext(appSource +
   const earlyReads = readsBeforeWrite;
   releaseWrite();
   await reloadDuringWrite;
-  await vm.runInContext('progressWrite', context);
+  await vm.runInContext('repository.whenIdle()', context);
   storage.saveProgress = actualSaveProgress;
   storage.getProgress = actualGetProgress;
   assert.equal(earlyReads, 0, 'switching banks waits for submitted answers to finish saving');
@@ -1259,7 +1260,7 @@ vm.runInContext(appSource +
   startSession('practice'); state.index = 0; retryQuestion();
   storage.saveProgress = async () => { throw new Error('临时存储失败'); };
   updateSelection('A'); submitAnswer();
-  await vm.runInContext('progressWrite.catch(() => {})', context);
+  await vm.runInContext('repository.whenIdle().catch(() => {})', context);
   const unsavedAnswer = JSON.stringify(state.progress.answers[delayedQuestion.id]);
   await assert.rejects(context.testApp.loadBank('archive-history'), /临时存储失败/);
   assert.equal(state.bank.id, 'judgment-flow');
@@ -1272,7 +1273,7 @@ vm.runInContext(appSource +
   startSession('practice'); state.index = 0; retryQuestion();
   storage.saveProgress = async () => { throw new Error('删除前存储失败'); };
   updateSelection('B'); submitAnswer();
-  await vm.runInContext('progressWrite.catch(() => {})', context);
+  await vm.runInContext('repository.whenIdle().catch(() => {})', context);
   storage.saveProgress = actualSaveProgress;
   await vm.runInContext("deleteBank('judgment-flow')", context);
   assert.equal(banks.has('judgment-flow'), false);
@@ -1342,5 +1343,20 @@ vm.runInContext(appSource +
   await context.testApp.loadBank('archive-history');
   assert.equal(state.examDraft, null, 'setup drafts belong to the bank being configured');
   assert.equal(state.randomDraft, null);
+  // A deleted bank stays unusable even if the subsequent list refresh fails.
+  const doomed = await storage.saveBank({ id: 'delete-refresh-failure', title: '删除后刷新失败', questions: bankData.questions.slice(0, 1) });
+  await context.testApp.loadBank(doomed.id);
+  startSession('practice');
+  const originalListBanks = storage.listBanks;
+  storage.listBanks = async () => { throw new Error('测试列表读取失败'); };
+  await vm.runInContext("deleteBank('delete-refresh-failure')", context);
+  storage.listBanks = originalListBanks;
+  assert.equal(state.bank, null, 'a completed delete clears the active bank before refreshing its list');
+  assert.equal(state.sessionQuestions.length, 0);
+  assert.equal(state.view, 'home');
+  updateSelection('A'); submitAnswer();
+  await vm.runInContext('repository.whenIdle()', context);
+  assert.equal(progress.has(doomed.id), false, 'failed list refresh cannot permit orphan progress');
+  assert.ok(toastMessages.some(message => message.includes('题库已删除，刷新列表失败')));
   console.log('Smoke test passed: empty startup, practice, exam, dialogs, deletion, renaming, option shuffling, permanent archive isolation, judgments and built-in installation.');
 })().catch(error => { console.error(error); process.exitCode = 1; });
