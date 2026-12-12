@@ -1,5 +1,6 @@
 // Real DOCX/PDF extraction and hostile-input regression with fictional documents.
 const assert = require('node:assert/strict');
+const { closeBrowser } = require('./browser-process.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -55,8 +56,7 @@ async function launchBrowser() {
     });
     return { browser, profile, socket };
   } catch (error) {
-    browser.kill();
-    fs.rmSync(profile, { recursive: true, force: true });
+    await closeBrowser(browser, profile);
     throw error;
   }
 }
@@ -136,8 +136,13 @@ async function zipDocument(xml) {
 
 (async()=>{
   // HTTP mirrors the APK's same-origin asset loading and exercises real workers.
+  const requests = [];
+  const failOnce = new Set(['/static/vendor/pdf.min.js']);
+  const countRequests = pathname => requests.filter(value=>value===pathname).length;
   const server=http.createServer((request,response)=>{
     const requested=decodeURIComponent(new URL(request.url,'http://localhost').pathname);
+    requests.push(requested);
+    if(failOnce.delete(requested)) { response.writeHead(503);response.end();return; }
     const target=path.resolve(root,'.'+requested);
     if(!target.startsWith(path.join(root,'static')+path.sep)||!fs.existsSync(target)||!fs.statSync(target).isFile()) {
       response.writeHead(404);response.end();return;
@@ -152,7 +157,10 @@ async function zipDocument(xml) {
     const {send,evaluate}=client(runtime.socket);
     await send('Page.enable');
     await send('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/static/index.html`});
-    await waitFor(()=>evaluate('Boolean(window.QuestionImporter && window.JSZip && window.pdfjsLib)'), 'importer scripts');
+    await waitFor(()=>evaluate('Boolean(window.QuestionImporter)'), 'importer script');
+    assert.equal(countRequests('/static/vendor/jszip.min.js'),0);
+    assert.equal(countRequests('/static/vendor/pdf.min.js'),0);
+    assert.equal(await evaluate('Boolean(window.JSZip || window.pdfjsLib)'),false);
     await evaluate(`(() => {
       const NativeWorker = window.Worker;
       window.shitiWorkerMessages = 0;
@@ -174,13 +182,28 @@ async function zipDocument(xml) {
       '3. 【判断题】甲是甲。','答案：正确',
       '4. 【单选题】<script>globalThis.shitiDocxCanary=1</script> 是纯文本。','A. 甲','B. 乙','答案：A',
     ]));
-    const imported=await importBytes(docx,'audit.docx');
+    const [imported, parallel]=await Promise.all([importBytes(docx,'audit.docx'),importBytes(docx,'parallel.docx')]);
+    assert.deepEqual(parallel.bank.questions,imported.bank.questions,'Concurrent first imports share a single parser load');
+    assert.equal(countRequests('/static/vendor/jszip.min.js'),1);
+    assert.equal(countRequests('/static/vendor/pdf.min.js'),0);
     assert.ok(imported.bank,imported.error);
     assert.deepEqual(imported.bank.questions.map(q=>q.kind),['single','multiple','judgment','single']);
     assert.deepEqual(imported.bank.questions.map(q=>q.answer),[['B'],['A','B'],['A'],['A']]);
     assert.match(imported.bank.questions[3].stem,/<script>/);
     assert.equal(await evaluate('Boolean(window.shitiDocxCanary)'),false);
+    // UTF-8 Chinese and emoji must survive boundaries between decompressed blocks.
+    const largeStems=Array.from({length:300},(_,index)=>'跨块中文🙂'.repeat(18)+index);
+    const chunkedDocx=await zipDocument(xmlDocument(largeStems.flatMap((stem,index)=>[
+      `${index+1}. 【判断题】${stem}`, `答案：${index%2?'错误':'正确'}`,
+    ])));
+    const chunked=await importBytes(chunkedDocx,'utf8-blocks.docx');
+    assert.ok(chunked.bank,chunked.error);
+    assert.deepEqual(chunked.bank.questions.map(q=>q.stem),largeStems);
+    assert.deepEqual(chunked.bank.questions.map(q=>q.answer[0]),largeStems.map((_,index)=>index%2?'B':'A'));
+    const failedLoad=await importBytes(fictionalPdf(),'first-load-fails.pdf');
+    assert.match(failedLoad.error,/解析组件加载失败.*重试/);
     const pdf=await importBytes(fictionalPdf(),'audit.pdf');
+    assert.equal(countRequests('/static/vendor/pdf.min.js'),2,'Failed parser load can be retried');
     assert.ok(pdf.bank,pdf.error);
     assert.deepEqual(pdf.bank.questions.map(q=>q.answer),[['B'],['A','B']]);
     assert.equal(await evaluate('Boolean(window.shitiPdfCanary)'),false);
@@ -208,9 +231,11 @@ async function zipDocument(xml) {
     assert.deepEqual(fallback.bank.questions.map(q=>q.answer),[['B'],['A','B']]);
     const recovered=await importBytes(docx,'after-failure.docx');
     assert.equal(recovered.bank.questions.length,4,'An import remains usable after rejected documents');
-    console.log('real malformed PDF, XML entities, compressed/forged-size DOCX, worker fallback and retry checks OK');
+    assert.equal(countRequests('/static/vendor/jszip.min.js'),1,'Repeated DOCX imports reuse JSZip');
+    assert.equal(countRequests('/static/vendor/pdf.min.js'),2,'Repeated PDF imports reuse the successful load');
+    console.log('real malformed PDF, XML entities, compressed/forged-size DOCX, lazy-load/retry, worker fallback and UTF-8 block checks OK');
   } finally {
-    if(runtime) {runtime.socket.close();runtime.browser.kill();fs.rmSync(runtime.profile,{recursive:true,force:true});}
+    if(runtime) {runtime.socket.close();await closeBrowser(runtime.browser, runtime.profile);}
     await new Promise(resolve=>server.close(resolve));
   }
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -11,19 +11,27 @@
     systemDark = window.ShitiAppearance.isSystemDark();
   }
   if (!choices.includes(preference)) preference = 'system';
+  let appliedPreference;
+  let appliedDark;
 
   function apply() {
     const dark = preference === 'dark' || (preference === 'system' && systemDark);
-    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-    document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#121722' : '#f6f8fc');
-    window.ShitiAppearance?.setAppearance(preference, dark);
+    if (dark !== appliedDark) {
+      document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+      document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+      document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#121722' : '#f6f8fc');
+    }
+    if (preference !== appliedPreference || dark !== appliedDark) {
+      window.ShitiAppearance?.setAppearance(preference, dark);
+    }
+    appliedPreference = preference;
+    appliedDark = dark;
   }
 
   window.ShitiTheme = {
     getPreference: () => preference,
     setPreference(value) {
-      if (!choices.includes(value)) return;
+      if (!choices.includes(value) || value === preference) return;
       preference = value;
       try { localStorage.setItem(key, value); } catch { /* Native preferences still persist in the app. */ }
       apply();

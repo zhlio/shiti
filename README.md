@@ -196,8 +196,8 @@ node tests/layout.cjs --copy-guard
 | Android 容器 | Java / Android WebView，加载 APK 内置页面，处理文件选择、系统返回和主题同步 |
 | 应用界面 | HTML、CSS、原生 JavaScript |
 | 本地存储 | IndexedDB，必要时使用 localStorage 回退 |
-| DOCX 解析 | JSZip，读取文档中的试题文字 |
-| PDF 解析 | PDF.js，读取文字层并整理题目 |
+| DOCX 解析 | JSZip，首次导入 DOCX 时加载，读取文档中的试题文字 |
+| PDF 解析 | PDF.js，首次导入 PDF 时加载，在后台读取文字层并整理题目 |
 | 自动化检查 | Node.js 与 Chromium 界面测试 |
 
 ### 项目结构与文件职责

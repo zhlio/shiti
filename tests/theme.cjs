@@ -8,6 +8,10 @@ const key = 'shiti:appearance';
 
 function boot({ systemDark = false, saved, legacyMedia = false, storageAvailable = true, bridge } = {}) {
   const values = saved || new Map();
+  const writes = { theme: 0, colorScheme: 0, meta: 0, storage: 0 };
+  const tracked = counter => new Proxy({}, { set(object, property, value) {
+    writes[counter]++; object[property] = value; return true;
+  } });
   const events = new Map();
   const media = { matches: systemDark };
   let mediaChange;
@@ -21,10 +25,11 @@ function boot({ systemDark = false, saved, legacyMedia = false, storageAvailable
   }
   const meta = { content: null, setAttribute(name, value) {
     assert.equal(name, 'content');
+    writes.meta++;
     this.content = value;
   } };
   const document = {
-    documentElement: { dataset: {}, style: {} },
+    documentElement: { dataset: tracked('theme'), style: tracked('colorScheme') },
     querySelector: selector => selector === 'meta[name="theme-color"]' ? meta : null,
   };
   const window = {
@@ -39,12 +44,12 @@ function boot({ systemDark = false, saved, legacyMedia = false, storageAvailable
   if (storageAvailable) {
     sandbox.localStorage = {
       getItem: name => values.get(name) ?? null,
-      setItem: (name, value) => values.set(name, value),
+      setItem: (name, value) => { writes.storage++; values.set(name, value); },
     };
   }
   vm.runInNewContext(script, sandbox, { filename: 'static/theme.js' });
   return {
-    window, document, meta, values,
+    window, document, meta, values, writes,
     mediaChange(dark) {
       assert.equal(typeof mediaChange, 'function');
       media.matches = dark;
@@ -140,4 +145,36 @@ function assertAppearance(app, preference, dark) {
   assertAppearance(app, 'light', false);
 }
 
-console.log('theme: 7 scenarios passed');
+// Repeated notifications do no work, but mode changes with the same colour
+// still reach Android, and returning to system mode uses its newest value.
+{
+  const notifications = [];
+  let nativeDark = false;
+  const app = boot({ bridge: {
+    getPreference: () => 'system',
+    isSystemDark: () => nativeDark,
+    setAppearance: (preference, dark) => notifications.push([preference, dark]),
+  }});
+  for (let i = 0; i < 10; i++) {
+    app.mediaChange(false); app.nativeChange(false);
+    app.window.ShitiTheme.setPreference('system');
+  }
+  assert.equal(notifications.length, 1, 'duplicate notifications should not cross the native bridge');
+  assert.deepEqual(app.writes, {theme:1,colorScheme:1,meta:1,storage:0});
+  app.window.ShitiTheme.setPreference('light');
+  assert.deepEqual(notifications.at(-1), ['light', false]);
+  assert.equal(app.writes.theme, 1, 'changing only the preference need not repaint');
+  nativeDark = true; app.nativeChange(true); app.mediaChange(true);
+  assert.equal(notifications.length, 2, 'fixed colour ignores system appearance work');
+  assertAppearance(app, 'light', false);
+  app.window.ShitiTheme.setPreference('system');
+  assertAppearance(app, 'system', true);
+  assert.deepEqual(notifications.at(-1), ['system', true]);
+  app.window.ShitiTheme.setPreference('system');
+  nativeDark = false; app.mediaChange(false); app.nativeChange(false);
+  assertAppearance(app, 'system', false);
+  assert.equal(notifications.length, 4);
+  assert.deepEqual(app.writes, {theme:3,colorScheme:3,meta:3,storage:2});
+}
+
+console.log('theme: 8 scenarios passed; 10 duplicate event/selection rounds require only 1 initial bridge call and no preference writes');

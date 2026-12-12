@@ -142,8 +142,10 @@ public final class MainActivity extends Activity {
         @JavascriptInterface
         public void setAppearance(String preference, boolean dark) {
             if (!validPreference(preference)) return;
-            getSharedPreferences(APPEARANCE_PREFS, MODE_PRIVATE)
-                .edit().putString(APPEARANCE_KEY, preference).apply();
+            SharedPreferences preferences = getSharedPreferences(APPEARANCE_PREFS, MODE_PRIVATE);
+            if (!preference.equals(preferences.getString(APPEARANCE_KEY, "system"))) {
+                preferences.edit().putString(APPEARANCE_KEY, preference).apply();
+            }
             // For system mode, Android configuration is authoritative. The
             // renderer supplies its resolved colour for fixed modes.
             final boolean resolvedDark = "system".equals(preference) ? systemDark : dark;

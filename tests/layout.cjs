@@ -1,6 +1,7 @@
 // Real layout check: SHITI_CHROME_BIN=/path/to/chrome-headless-shell node tests/layout.cjs
 // Uses a fresh browser profile and a fictional bank; no test questions ship in the app.
 const assert = require('node:assert/strict');
+const { closeBrowser } = require('./browser-process.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -55,8 +56,7 @@ async function launchBrowser() {
     });
     return { browser, profile, socket };
   } catch (error) {
-    browser.kill();
-    fs.rmSync(profile, { recursive: true, force: true });
+    await closeBrowser(browser, profile);
     throw error;
   }
 }
@@ -895,8 +895,7 @@ async function run() {
     }
   } finally {
     socket.close();
-    browser.kill();
-    fs.rmSync(profile, { recursive: true, force: true });
+    await closeBrowser(browser, profile);
   }
 }
 

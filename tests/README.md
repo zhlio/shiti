@@ -9,8 +9,8 @@
 | `node tests/storage.cjs` | localStorage 回退路径下的保存与重命名，不替代 IndexedDB 界面检查 |
 | `node tests/importer.cjs` | 三种题型、判断答案写法、异常内容与题量统计 |
 | `node tests/theme.cjs` | 外观偏好、系统主题变化与 Android 主题同步 |
-| `node tests/storage-browser.cjs` | 真实 IndexedDB 的快照、重命名、事务回滚、重启持久化与删除 |
-| `node tests/import-security.cjs` | 真实 DOCX/PDF、后台解析、兼容回退、异常文档和解压限制 |
+| `node tests/storage-browser.cjs` | 真实 IndexedDB 的快照、重命名、事务回滚、重启持久化与删除；加 `--benchmark` 比较大库摘要读取 |
+| `node tests/import-security.cjs` | 真实 DOCX/PDF、按需加载及失败重试、后台解析、兼容回退、异常文档和解压限制 |
 | `node tests/security.cjs` | JVM 执行 Android 文件访问策略，实际页面的 CSP 与长文本窄屏布局 |
 | `node tests/build.cjs` | 构建失败保留旧 APK、校验成功后替换与临时文件清理 |
 | `node tests/layout.cjs` | 窄屏深浅色布局、题目顶置、返回与继续作答 |
@@ -34,3 +34,5 @@ node tests/layout.cjs
 运行 `--judgment` 检查前，先执行 `python3 scripts/generate-test-bank.py` 准备 `/tmp/shiti-test-75.docx`。浏览器检查使用临时数据目录，结束后清理；相关截图输出到 `/tmp`。
 
 开发约束见 [AGENTS.md](../AGENTS.md)，界面验收标准见 [UI 规范](../docs/UI_STYLE_GUIDE.md)。
+
+浏览器检查通过 `browser-process.cjs` 共享退出清理逻辑，先等待浏览器结束，再删除临时数据目录。

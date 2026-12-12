@@ -1,6 +1,7 @@
 // Real IndexedDB regression: node tests/storage-browser.cjs (SHITI_CHROME_BIN optional).
 // Uses a fresh browser profile and a fictional bank; no test questions ship in the app.
 const assert = require('node:assert/strict');
+const { closeBrowser } = require('./browser-process.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -32,7 +33,7 @@ async function launchBrowser() {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'shiti-storage-'));
   let stderr = '';
   const browser = spawn(browserPath, [
-    '--no-sandbox', '--disable-gpu', '--disable-background-networking',
+    '--no-sandbox', '--disable-gpu', '--disable-background-networking', '--enable-precise-memory-info',
     '--no-first-run', '--remote-debugging-port=0', `--user-data-dir=${profile}`,
     'about:blank',
   ], { stdio: ['ignore', 'ignore', 'pipe'] });
@@ -55,8 +56,7 @@ async function launchBrowser() {
     });
     return { browser, profile, socket };
   } catch (error) {
-    browser.kill();
-    fs.rmSync(profile, { recursive: true, force: true });
+    await closeBrowser(browser, profile);
     throw error;
   }
 }
@@ -129,6 +129,11 @@ async function run() {
     assert.equal(renamed.bank.title, '重命名后');
     assert.deepEqual(renamed.bank.questions, before.bank.questions);
     assert.deepEqual(renamed.progress, before.progress);
+    const listed = await evaluate('StudyStorage.listBanks()');
+    assert.equal(listed.find(bank => bank.id === 'storage-idb').title, '重命名后');
+    assert.ok(listed.every(bank => !Object.hasOwn(bank, 'questions')),
+      'bank picker receives metadata without question bodies');
+
     // Abort an actual IndexedDB transaction and verify the old saved value survives.
     const aborted = await evaluate(`(async () => {
       const nativePut = IDBObjectStore.prototype.put;
@@ -162,12 +167,71 @@ async function run() {
     await waitFor(() => evaluate('!state.loading && state.bank?.id === "untouched"'), 'remaining bank after reload');
     assert.equal(await evaluate("StudyStorage.getProgress('storage-idb')"), null);
     console.log('IndexedDB: snapshot isolation, rename IDs/records, aborted transaction rollback, restart persistence, queued-save deletion isolation OK');
+    if (process.argv.includes('--benchmark')) {
+      await evaluate(`(async () => {
+        for (let bank = 0; bank < 12; bank++) {
+          await StudyStorage.saveBank({id:'large-' + bank, title:'大题库' + bank,
+            created_at:new Date(1700000000000 + bank * 1000).toISOString(),
+            questions:Array.from({length:1000}, (_, index) => ({
+              kind:index % 3 === 0 ? 'multiple' : index % 3 === 1 ? 'single' : 'judgment',
+              stem:'虚构长题干'.repeat(100) + bank + ':' + index,
+              options:[{key:'A',text:'甲'},{key:'B',text:'乙'}], answer:['A'],
+              explanation:'虚构解析'.repeat(60) + index,
+            }))});
+        }
+      })()`);
+      await send('HeapProfiler.collectGarbage');
+      const legacy = await evaluate(`(async () => {
+        const started = performance.now();
+        const db = await new Promise((resolve,reject) => {
+          const request = indexedDB.open('shuati-local-v1');
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error);
+        });
+        try {
+          const banks = await new Promise((resolve,reject) => {
+            const request = db.transaction('banks').objectStore('banks').getAll();
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error);
+          });
+          window.benchmarkLegacySummaries = banks.map(({questions,...metadata}) => metadata)
+            .sort((a,b) => b.created_at.localeCompare(a.created_at));
+          return {elapsedMs:performance.now()-started, heapBytes:performance.memory.usedJSHeapSize,
+            materializedQuestions:banks.reduce((sum,bank) => sum+bank.questions.length,0)};
+        } finally {db.close();}
+      })()`);
+      await send('HeapProfiler.collectGarbage');
+      const streamed = await evaluate(`(async () => {
+        const prototype = IDBCursorWithValue.prototype;
+        const descriptor = Object.getOwnPropertyDescriptor(prototype,'value');
+        let maxBankQuestions = 0, peakHeapBytes = performance.memory.usedJSHeapSize;
+        Object.defineProperty(prototype,'value',{...descriptor,get() {
+          const value = descriptor.get.call(this);
+          maxBankQuestions = Math.max(maxBankQuestions,value.questions?.length || 0);
+          peakHeapBytes = Math.max(peakHeapBytes,performance.memory.usedJSHeapSize);
+          return value;
+        }});
+        const started = performance.now();
+        try {
+          const summaries = await StudyStorage.listBanks();
+          return {elapsedMs:performance.now()-started,heapBytes:peakHeapBytes,maxBankQuestions,
+            summaries, expected:window.benchmarkLegacySummaries};
+        } finally {Object.defineProperty(prototype,'value',descriptor);}
+      })()`);
+      assert.deepEqual(streamed.summaries, streamed.expected,
+        'large-library titles, order and type counts must match the previous bulk read');
+      const largeSummary = streamed.summaries.find(bank => bank.id === 'large-0');
+      assert.deepEqual([largeSummary.single_count, largeSummary.multiple_count, largeSummary.judgment_count], [333,334,333]);
+      assert.equal(legacy.materializedQuestions, 12001);
+      assert.equal(streamed.maxBankQuestions, 1000);
+      const {summaries,expected,...metrics} = streamed;
+      console.log(JSON.stringify({largeLibraryBanks:summaries.length, legacyBulkRead:legacy,
+        cursorMetadata:metrics, note:'Browser measurements are diagnostic, not timing pass/fail thresholds.'}));
+    }
+
   } finally {
     socket.close();
-    const exited = new Promise(resolve => browser.once('exit', resolve));
-    browser.kill();
-    await Promise.race([exited, delay(3000)]);
-    fs.rmSync(profile, { recursive:true, force:true });
+    await closeBrowser(browser, profile);
   }
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

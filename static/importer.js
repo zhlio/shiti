@@ -57,6 +57,31 @@
 
   const importerScriptUrl = typeof document !== "undefined" && document.currentScript && document.currentScript.src;
 
+  const pendingLibraries = Object.create(null);
+
+  function loadParser(extension) {
+    const globalName = extension === "docx" ? "JSZip" : "pdfjsLib";
+    if (root[globalName]) return Promise.resolve();
+    if (pendingLibraries[globalName]) return pendingLibraries[globalName];
+    if (!importerScriptUrl) return Promise.reject(new Error(`缺少 ${extension.toUpperCase()} 解析组件`));
+    const file = extension === "docx" ? "jszip.min.js" : "pdf.min.js";
+    pendingLibraries[globalName] = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = new URL(`vendor/${file}`, importerScriptUrl).href;
+      const failed = () => {
+        script.remove();
+        reject(new Error(`${extension.toUpperCase()} 解析组件加载失败，请重试导入`));
+      };
+      script.onload = () => root[globalName] ? resolve() : failed();
+      script.onerror = failed;
+      document.head.appendChild(script);
+    }).catch((error) => {
+      delete pendingLibraries[globalName];
+      throw error;
+    });
+    return pendingLibraries[globalName];
+  }
+
   // Read the actual decompressed output, not only the ZIP's declared size.
   function boundedXml(entry) {
     if (entry._data && entry._data.uncompressedSize > MAX_DOCX_XML_BYTES) {
@@ -64,7 +89,8 @@
     }
     return new Promise((resolve, reject) => {
       const stream = entry.internalStream("uint8array");
-      const chunks = [];
+      const decoder = new TextDecoder("utf-8");
+      const parts = [];
       let length = 0;
       let stopped = false;
       stream.on("data", (chunk) => {
@@ -72,22 +98,19 @@
         length += chunk.length;
         if (length > MAX_DOCX_XML_BYTES) {
           stopped = true;
-          chunks.length = 0;
+          parts.length = 0;
           stream.pause();
           reject(new Error("DOCX 正文解压后超过 16 MB，请拆分文档后导入"));
-        } else chunks.push(chunk);
+        } else parts.push(decoder.decode(chunk, { stream: true }));
       }).on("error", (error) => { if (!stopped) reject(error); }).on("end", () => {
         if (stopped) return;
-        const bytes = new Uint8Array(length);
-        let offset = 0;
-        for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
-        resolve(new TextDecoder("utf-8").decode(bytes));
+        parts.push(decoder.decode());
+        resolve(parts.join(""));
       }).resume();
     });
   }
 
   function docxText(arrayBuffer) {
-    if (!root.JSZip) throw new Error("缺少 DOCX 解析组件 JSZip");
     return root.JSZip.loadAsync(arrayBuffer).then(async (zip) => {
       const entry = zip.file("word/document.xml");
       if (!entry) throw new Error("DOCX 文件损坏或格式不受支持");
@@ -121,12 +144,13 @@
       }
       row.items.push(item);
     }
+    for (const row of rows) row.items.sort((a, b) => a.x - b.x);
     return rows;
   }
 
-  function rowsFor(items) {
-    return groupRows(items).map((row) => {
-      const segments = row.items.sort((a, b) => a.x - b.x);
+  function textForRows(rows) {
+    return rows.map((row) => {
+      const segments = row.items;
       let text = "";
       let edge = 0;
       for (const item of segments) {
@@ -139,6 +163,10 @@
     }).filter(Boolean);
   }
 
+  function rowsFor(items) {
+    return textForRows(groupRows(items));
+  }
+
   function pdfPageText(content, pageWidth) {
     const items = content.items.filter((item) => item.str && item.str.trim()).map((item) => ({
       x: item.transform[4], y: item.transform[5],
@@ -149,12 +177,12 @@
     const middle = pageWidth / 2;
     const byHeight = groupRows(items);
     const pairedRows = byHeight.filter((row) => {
-      const ordered = row.items.sort((a, b) => a.x - b.x);
+      const ordered = row.items;
       return ordered.some((item, index) => index > 0 &&
         item.x - (ordered[index - 1].x + ordered[index - 1].width) > pageWidth * 0.06 &&
         ordered[index - 1].x < middle && item.x > middle);
     }).length;
-    if (pairedRows < 3) return rowsFor(items).join("\n");
+    if (pairedRows < 3) return textForRows(byHeight).join("\n");
     const left = [], right = [], spanning = [];
     for (const item of items) {
       if (item.x < middle - pageWidth * 0.03 && item.x + item.width > middle + pageWidth * 0.03) {
@@ -172,7 +200,6 @@
   }
 
   async function pdfText(arrayBuffer) {
-    if (!root.pdfjsLib) throw new Error("缺少 PDF 解析组件 PDF.js");
     if (!root.pdfjsLib.GlobalWorkerOptions.workerSrc && importerScriptUrl) {
       root.pdfjsLib.GlobalWorkerOptions.workerSrc = new URL("vendor/pdf.worker.min.js", importerScriptUrl).href;
     }
@@ -394,6 +421,7 @@
     if (file.size > MAX_FILE_BYTES) throw new Error("文件超过 20 MB，请拆分文档后导入");
     let text;
     try {
+      await loadParser(extension);
       const buffer = await file.arrayBuffer();
       if (buffer.byteLength > MAX_FILE_BYTES) throw new Error("文件超过 20 MB，请拆分文档后导入");
       text = extension === "docx" ? await docxText(buffer) : await pdfText(buffer);

@@ -18,7 +18,6 @@ const ICONS = {
   check: '<path d="m5 12 4 4L19 6"/>',
   close: '<path d="M18 6 6 18M6 6l12 12"/>',
   star: '<path d="m12 2 3.1 6.3 7 1-5.1 5 .9 7-5.9-3.2-5.9 3.2.9-7-5.1-5 7-1L12 2Z"/>',
-  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
   spark: '<path d="m12 2 1.8 6.2L20 10l-6.2 1.8L12 18l-1.8-6.2L4 10l6.2-1.8L12 2ZM19 17l.7 2.3L22 20l-2.3.7L19 23l-.7-2.3L16 20l2.3-.7L19 17Z"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>',
@@ -139,10 +138,13 @@ function recordStudyAnswer(progress, question, selected, correct) {
 }
 function archiveStats() {
   const entries = Object.values(readProgress().wrongArchive);
-  const attempts = entries.reduce((sum, entry) => sum + asInt(entry.attempts), 0);
-  const correct = entries.reduce((sum, entry) => sum + asInt(entry.correctAttempts), 0);
-  return { count: entries.length, practiced: entries.filter(entry => entry.attempts > 0).length,
-    attempts, accuracy: attempts ? Math.round(correct / attempts * 100) : 0 };
+  let attempts = 0, correct = 0, practiced = 0;
+  for (const entry of entries) {
+    attempts += asInt(entry.attempts);
+    correct += asInt(entry.correctAttempts);
+    if (entry.attempts > 0) practiced++;
+  }
+  return { count: entries.length, practiced, attempts, accuracy: attempts ? Math.round(correct / attempts * 100) : 0 };
 }
 let progressWrite = Promise.resolve();
 const pendingProgress = new Map();
@@ -166,13 +168,14 @@ function saveProgress(p) {
   pendingProgress.set(id, snapshot);
   progressWrite = progressWrite.catch(() => {}).then(() => writeProgressSnapshot(id, snapshot));
   progressWrite.catch(err => toast(`保存进度失败：${err.message}`, 'error'));
-  document.querySelectorAll('[data-wrong-count]').forEach(el => { el.textContent = Object.keys(p.wrongArchive).length; });
+  const wrongCount = Object.keys(p.wrongArchive).length;
+  document.querySelectorAll('[data-wrong-count]').forEach(el => { el.textContent = wrongCount; });
 }
 function stats() {
   const p = readProgress();
   const answers = Object.values(p.answers);
   const practiced = answers.length;
-  const correct = answers.filter(x => x.correct).length;
+  const correct = answers.reduce((count, answer) => count + (answer.correct ? 1 : 0), 0);
   return { practiced, correct, accuracy: practiced ? Math.round(correct / practiced * 100) : 0, bookmarks: p.bookmarks.length, exams: p.exams.length };
 }
 function toast(message, tone = 'info') {
@@ -326,7 +329,7 @@ function sessionTypePosition() {
   return { ...type, position, total };
 }
 
-function renderQuestionCard(q, context = 'practice') {
+function renderQuestionCard(q, context = 'practice', position) {
   if (!q) return '';
   const selected = state.responses[q.id] || [];
   const shown = context === 'memorize' || context === 'review' || (context !== 'exam' && !!state.revealed[q.id]);
@@ -351,18 +354,20 @@ function renderQuestionCard(q, context = 'practice') {
     ? `<div class="option-order-note">解析原选项对照：${[...q.options].sort((a, b) => a.sourceKey.localeCompare(b.sourceKey)).map(option => `原 ${escapeHtml(option.sourceKey)} → 本题 ${escapeHtml(option.key)}`).join(' · ')}</div>`
     : '';
   const explanation = shown ? `<div class="answer-panel ${context === 'memorize' ? 'memory-panel' : right ? 'right-panel' : 'wrong-panel'}"><div class="answer-heading"><span class="answer-icon">${icon(context === 'memorize' || right ? 'check' : 'info', 19)}</span><strong>${context === 'memorize' ? '知识解析' : context === 'review' ? '本题解析' : right ? '回答正确，继续保持！' : '再记住这个知识点'}</strong></div><div class="answer-row"><span>正确答案</span><strong>${escapeHtml(answerLabel(q, correct))}</strong></div>${context === 'review' ? `<div class="answer-row"><span>你的答案</span><strong>${selected.length ? escapeHtml(answerLabel(q, selected)) : '未作答'}</strong></div>` : ''}${wrongResult ? `<div class="streak-note">${wrongResult.cleared ? '已经连续答对 3 次，本题已移出错题重练，错题库仍会保留。' : wrongResult.streak ? `已连续答对 ${wrongResult.streak}/3 次，再接再厉。` : '本题已加入错题库并列入错题重练，连续答对 3 次后从错题重练移出。'}</div>` : ''}${inArchive ? `<div class="streak-note">本题在错题库练习 ${asInt(p.wrongArchive[q.id]?.attempts)} 次，答对 ${asInt(p.wrongArchive[q.id]?.correctAttempts)} 次。记录永久保留。</div>` : ''}${optionOrderNote}<div class="analysis-text">${escapeHtml(q.explanation && q.explanation !== '暂无' ? q.explanation : '这道题暂时没有详细解析。')}</div></div>` : '';
-  return `<div class="question-card"><div class="question-top"><div class="question-meta"><span class="type-pill ${q.kind === 'multiple' ? 'multi' : ''}">${q.kind === 'judgment' ? '判断题' : q.kind === 'multiple' ? '多选题' : '单选题'}</span>${wrongBadge}</div>${context !== 'review' && state.view !== 'results' ? `<button class="bookmark-btn ${bookmarked ? 'bookmarked' : ''}" data-action="toggle-bookmark" aria-label="${bookmarked ? '取消收藏' : '收藏题目'}">${icon('star', 20)}</button>` : ''}</div><div class="question-title"><span class="question-ordinal">${String(isSessionView() ? sessionTypePosition().position : state.index + 1).padStart(2, '0')}.</span><h2>${escapeHtml(q.stem)}</h2></div><p class="selection-hint">${q.kind === 'judgment' ? '判断正误 · 请选择正确或错误' : q.kind === 'multiple' ? '多项选择 · 请选择所有正确答案' : '单项选择 · 请选择一个正确答案'}</p><div class="option-list">${options}</div>${explanation}</div>`;
+  return `<div class="question-card"><div class="question-top"><div class="question-meta"><span class="type-pill ${q.kind === 'multiple' ? 'multi' : ''}">${q.kind === 'judgment' ? '判断题' : q.kind === 'multiple' ? '多选题' : '单选题'}</span>${wrongBadge}</div>${context !== 'review' && state.view !== 'results' ? `<button class="bookmark-btn ${bookmarked ? 'bookmarked' : ''}" data-action="toggle-bookmark" aria-label="${bookmarked ? '取消收藏' : '收藏题目'}">${icon('star', 20)}</button>` : ''}</div><div class="question-title"><span class="question-ordinal">${String(position ?? (isSessionView() ? sessionTypePosition().position : state.index + 1)).padStart(2, '0')}.</span><h2>${escapeHtml(q.stem)}</h2></div><p class="selection-hint">${q.kind === 'judgment' ? '判断正误 · 请选择正确或错误' : q.kind === 'multiple' ? '多项选择 · 请选择所有正确答案' : '单项选择 · 请选择一个正确答案'}</p><div class="option-list">${options}</div>${explanation}</div>`;
 }
 function questionStatus(q) {
   if (state.mode === 'exam') return (state.responses[q.id] || []).length ? 'answered' : '';
   if (state.revealed[q.id]) return state.revealed[q.id].correct ? 'right' : 'wrong';
   return (state.responses[q.id] || []).length ? 'answered' : '';
 }
-function renderQuestionNav() {
-  const progress = sessionTypePosition();
+function renderQuestionNav(progress = sessionTypePosition()) {
+  const grouped = { single: [], multiple: [], judgment: [] };
+  state.sessionQuestions.forEach((question, index) => {
+    grouped[questionType(question).kind].push({ question, index });
+  });
   const groups = questionTypes.map(type => {
-    const questions = state.sessionQuestions.map((question, index) => ({ question, index }))
-      .filter(item => questionType(item.question).kind === type.kind);
+    const questions = grouped[type.kind];
     if (!questions.length) return '';
     return `<section class="question-type-group" data-question-kind="${type.kind}" aria-labelledby="map-heading-${type.kind}"><h4 id="map-heading-${type.kind}">${type.label}</h4><div class="number-grid">${questions.map(({ question, index }, localIndex) => `<button class="number-btn ${index === state.index ? 'current' : ''} ${questionStatus(question)}" data-action="jump-question" data-index="${index}" aria-label="${type.label}第 ${localIndex + 1} 题" aria-current="${index === state.index ? 'true' : 'false'}">${localIndex + 1}</button>`).join('')}</div></section>`;
   }).join('');
@@ -379,7 +384,7 @@ function renderSession() {
     <div class="question-column">
       ${memorize ? renderOverviewButton() : ''}
       <div class="session-counter"><span>${progress.label} · 第 ${progress.position} / ${progress.total} 题</span><span class="swipe-hint">${state.index === state.sessionQuestions.length - 1 ? '向左滑动结束答题' : '左右滑动切题'}</span></div>
-      ${renderQuestionCard(q, state.mode)}
+      ${renderQuestionCard(q, state.mode, progress.position)}
       ${!exam && !memorize ? `<div class="answer-submit-row">${revealed ? '<button class="light-btn retry-btn" data-action="retry-question">再次作答</button>' : `<button class="primary-btn" data-action="submit-answer">提交答案 ${icon('check', 17)}</button>`}</div>` : ''}
       <div class="question-pager">
         <button class="light-btn" data-action="prev-question" ${state.index === 0 ? 'disabled' : ''}>${icon('back', 17)} 上一题</button>
@@ -388,7 +393,7 @@ function renderSession() {
     </div>
     <section class="session-map">
       <button class="map-toggle" data-action="toggle-question-map" aria-expanded="${state.questionMapOpen}" aria-controls="session-question-map"><span>${icon('grid', 18)} 答题卡</span><span>${state.questionMapOpen ? '收起' : '展开'} ${icon('chevron', 16)}</span></button>
-      ${state.questionMapOpen ? `<div id="session-question-map">${renderQuestionNav()}</div>` : ''}
+      ${state.questionMapOpen ? `<div id="session-question-map">${renderQuestionNav(progress)}</div>` : ''}
     </section>
     <button class="light-btn finish-session-btn" data-action="finish-session">${icon('check', 18)} 结束答题</button>
   </div>`;

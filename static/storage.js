@@ -98,11 +98,22 @@ async function listBanks() {
       .map(bankSummary)
       .sort((a, b) => b.created_at.localeCompare(a.created_at));
   }
-  const transaction = db.transaction("banks", "readonly");
-  const banks = await requestResult(transaction.objectStore("banks").getAll());
-  return banks
-    .map(bankSummary)
-    .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction("banks", "readonly");
+    const summaries = [];
+    // Keep only each bank's metadata instead of materializing every question
+    // from every bank in a single getAll result on mobile devices.
+    const request = transaction.objectStore("banks").openCursor();
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) return;
+      summaries.push(bankSummary(cursor.value));
+      cursor.continue();
+    };
+    transaction.oncomplete = () => resolve(summaries.sort((a, b) => b.created_at.localeCompare(a.created_at)));
+    transaction.onabort = () => reject(transaction.error || new Error("读取题库失败。"));
+    transaction.onerror = () => reject(transaction.error || new Error("读取题库失败。"));
+  });
 }
 
 /** Save a parsed bank and return its complete stored value. */
@@ -112,11 +123,13 @@ async function saveBank(bank) {
   }
   const id = bank.id || globalThis.crypto?.randomUUID?.() ||
     `bank-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  const questions = bank.questions.map((question, index) => ({
-    ...question,
-    id: question.id ?? `${id}:${index + 1}`,
-    number: question.number ?? index + 1,
-  }));
+  let singleCount = 0, multipleCount = 0, judgmentCount = 0;
+  const questions = bank.questions.map((question, index) => {
+    if (question.kind === "single") singleCount++;
+    else if (question.kind === "multiple") multipleCount++;
+    else if (question.kind === "judgment") judgmentCount++;
+    return { ...question, id: question.id ?? `${id}:${index + 1}`, number: question.number ?? index + 1 };
+  });
   const stored = {
     ...bank,
     id,
@@ -124,9 +137,9 @@ async function saveBank(bank) {
     source_name: bank.source_name || "本地导入",
     created_at: bank.created_at || new Date().toISOString(),
     question_count: questions.length,
-    single_count: questions.filter(q => q.kind === "single").length,
-    multiple_count: questions.filter(q => q.kind === "multiple").length,
-    judgment_count: questions.filter(q => q.kind === "judgment").length,
+    single_count: singleCount,
+    multiple_count: multipleCount,
+    judgment_count: judgmentCount,
     questions,
   };
   const db = await openDatabase();
@@ -239,20 +252,6 @@ async function saveProgress(bankId, progress) {
   return progress;
 }
 
-async function clearProgress(bankId) {
-  const db = await openDatabase();
-  if (!db) {
-    const allProgress = readLocal(LOCAL_PROGRESS_KEY);
-    delete allProgress[bankId];
-    writeLocal(LOCAL_PROGRESS_KEY, allProgress);
-    return;
-  }
-  const transaction = db.transaction("progress", "readwrite");
-  const done = transactionDone(transaction);
-  transaction.objectStore("progress").delete(bankId);
-  await done;
-}
-
 window.StudyStorage = {
   listBanks,
   saveBank,
@@ -261,6 +260,5 @@ window.StudyStorage = {
   deleteBank,
   getProgress,
   saveProgress,
-  clearProgress,
 };
 }
