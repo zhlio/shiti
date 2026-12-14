@@ -28,6 +28,7 @@
 | `node tests/layout.cjs --answer-map` | 按题型分组编号、跨组跳题及当前题型进度 |
 | `node tests/layout.cjs --feedback-colors` | 各答题模式、三种题型及结果回顾的反馈颜色 |
 | `node tests/layout.cjs --copy-guard` | 导入说明可复制，其他页面限制复制，输入和长按重命名可用 |
+| `node tests/layout.cjs --wrong-library` | 永久错题库与错题重练的独立入口、统计及练习行为 |
 | `node tests/layout.cjs --judgment` | 内置题库、DOCX 导入、判断题评分及可滚动导入示例 |
 | `node tests/menu-layout.cjs` | 手机横屏与平板侧栏布局 |
 | `node tests/selection.cjs` | 选择答案时保留节点、焦点和滚动；导入面板三种关闭方式恢复焦点；结果导航 |
@@ -48,3 +49,19 @@ node tests/layout.cjs
 浏览器检查通过 `browser-process.cjs` 共享退出清理逻辑，先等待浏览器结束，再删除临时数据目录。
 
 大库备份检查占用较多内存，应单独运行。浏览器强杀检查验证 Chromium 页面进程与同步检查点恢复；Android 原子文件由 JVM 故障注入测试验证，系统文件选择器与厂商杀后台行为还需 APK 实机测试。
+
+## 按改动选择检查
+
+| 改动范围 | 相关检查 |
+| --- | --- |
+| 判分、组卷、错题规则 | `modules.cjs`、`smoke.cjs`；修改续答同时运行 `session-model.cjs` |
+| 保存进度、交卷、跨重启恢复 | `checkpoint.cjs`、`repository-audit.cjs`、`resume-browser.cjs`，以及 `smoke.cjs --legacy-webview`、`layout.cjs --submission` |
+| 题库保存、重命名、删除 | `storage.cjs`、`storage-browser.cjs` |
+| 备份导入与恢复 | `backup.cjs`、`backup-storage-browser.cjs`、`features-ui.cjs`；涉及原生导出时增加 `backup-native.cjs` |
+| DOCX / PDF 识别与解析 | `importer.cjs`、`import-security.cjs` |
+| 主题、布局、菜单或选项交互 | `theme.cjs`、`layout.cjs`、`menu-layout.cjs`、`selection.cjs` 中对应行为 |
+| 原生文件访问与 APK 构建 | `security.cjs`、`backup-native.cjs`、`build.cjs`；交付前还需实际构建并验证签名 |
+
+表格用于定位相关检查，不替代 [开发约束](../AGENTS.md) 中必须运行的命令。只修改说明文档时核对链接、命令和实际代码的一致性；功能变化需增加能验证用户结果的用例。
+
+`backup-large.cjs` 单独执行，避免与浏览器回归同时占用大量内存。自动化通过不代表所有厂商设备都已验证，实际手机覆盖范围记录在 [版本审计](../docs/REVIEW_1.4.7.md)。
