@@ -32,10 +32,6 @@
 - Android 代码用 SDK 23 编译，避免直接引用更高 API 的常量或方法。项目使用旧版 `dx`，Java 代码不要使用 lambda。
 - 交付 APK 前运行 `bash scripts/build-apk.sh`，确认脚本完成签名并通过 `apksigner verify --verbose /tmp/shiti.apk`。版本更新需同步递增 Manifest 的 `versionCode` 和 `versionName`。
 
-## 当前交付范围
-
-- 当前仅构建 APK 供用户测试，暂停 Git 发布；恢复发布须有用户后续明确指示。
-
 ## 项目说明
 
 - 当前版本为 1.4.7。版本更新时，Manifest、README 与更新记录保持一致。

@@ -15,10 +15,10 @@ const bankData = {
     answer: index < 12 ? ['B'] : ['A', 'B'], explanation: '用于验证答题流程的虚构题目。',
   })),
 };
-const appSource = ['study-model.js', 'study-repository.js', 'views.js', 'app.js']
+const appSource = ['study-model.js', 'study-repository.js', 'backup.js', 'views.js', 'app.js']
   .map(name => fs.readFileSync(path.join(root, 'static', name), 'utf8')).join('\n');
 assert.doesNotMatch(appSource, /\b(?:window\.)?(?:alert|confirm|prompt)\s*\(/, 'use the app dialog rather than native dialogs');
-assert.equal(fs.existsSync(path.join(root, 'static/sample-bank.js')), false, 'the app must not bundle a question bank');
+assert.equal(fs.existsSync(path.join(root, 'static/sample-bank.js')), false, 'the app must not bundle extra automated test banks');
 assert.doesNotMatch(fs.readFileSync(path.join(root, 'static/index.html'), 'utf8'), /sample-bank/);
 
 const listeners = new Map();
@@ -42,6 +42,7 @@ const appElement = {
   },
   setAttribute(name, value) { this[name] = value; },
   removeAttribute(name) { delete this[name]; },
+  querySelectorAll() { return [finishButton]; },
 };
 const dialogButtons = ['cancel-dialog', 'confirm-dialog'].map(action => ({
   dataset: { action },
@@ -74,7 +75,8 @@ const dialogElement = {
       ? [...Object.values(appearanceButtons), dialogButtons[0]] : dialogButtons;
   },
 };
-const finishButton = { isConnected: true, focus() { context.document.activeElement = this; } };
+const visibleButtonRect = () => ({left:10,right:100,width:90,height:44});
+const finishButton = { isConnected: true, getBoundingClientRect:visibleButtonRect, focus() { context.document.activeElement = this; } };
 const clickDialog = (action, extra = {}) => dialogListeners.get('click')({ target: {
   closest: () => ({ dataset: { action, ...extra } }), classList: { contains: () => false },
 } });
@@ -106,7 +108,7 @@ const bankLabels = ['sample', 'sample', 'sample', 'other'].map(id => ({
   dataset: { bankTitle: id }, textContent: id === 'sample' ? bankData.title : '保留的题库',
 }));
 const bankButtons = ['sample', 'other'].map(id => ({
-  dataset: { action: 'select-bank', id }, isConnected: true,
+  dataset: { action: 'select-bank', id }, isConnected: true, getBoundingClientRect:visibleButtonRect,
   setAttribute(name, value) { this[name] = value; },
   focus() { context.document.activeElement = this; },
   closest(selector) { return selector === '[data-action="select-bank"]' ? this : null; },
@@ -138,6 +140,7 @@ const storage = {
   async deleteBank(id) { deleteCalls++; banks.delete(id); progress.delete(id); },
 };
 const context = {
+  innerWidth: 360,
   window: { StudyStorage: storage, ShitiTheme: {
     getPreference: () => themePreference,
     setPreference(value) { themePreference = value; local.set('shiti:appearance', value); },

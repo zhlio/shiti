@@ -12,6 +12,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Process;
+import android.util.AtomicFile;
 import android.view.View;
 import android.webkit.ValueCallback;
 import android.webkit.JavascriptInterface;
@@ -24,6 +25,17 @@ import android.webkit.WebViewClient;
 import android.widget.Toast;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.BufferedWriter;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
+import java.io.OutputStreamWriter;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.Locale;
+import org.json.JSONObject;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.HashMap;
@@ -34,6 +46,7 @@ public final class MainActivity extends Activity {
     private static final String APP_ORIGIN = "https://" + APP_HOST;
     private static final String START_URL = APP_ORIGIN + "/static/index.html";
     private static final int FILE_REQUEST_CODE = 1001;
+    private static final int BACKUP_REQUEST_CODE = 1002;
     private static final String APPEARANCE_PREFS = "appearance";
     private static final String APPEARANCE_KEY = "preference";
     private static final int LIGHT_BACKGROUND = Color.rgb(246, 248, 252);
@@ -45,10 +58,14 @@ public final class MainActivity extends Activity {
     private ValueCallback<Uri[]> pendingFileSelection;
     private volatile boolean systemDark;
     private boolean backDecisionPending;
+    private volatile boolean activityDestroyed;
+    private final BackupExportOperation backupExport = new BackupExportOperation();
+    private CheckpointFiles checkpointFiles;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        checkpointFiles = new CheckpointFiles(new File(getFilesDir(), "checkpoints"));
         systemDark = isNightMode(getResources().getConfiguration());
         applyNativeTheme(isDark(getPreference()));
 
@@ -66,6 +83,7 @@ public final class MainActivity extends Activity {
         settings.setSupportMultipleWindows(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         webView.addJavascriptInterface(new AppearanceBridge(), "ShitiAppearance");
+        webView.addJavascriptInterface(new FilesBridge(), "ShitiFiles");
         webView.setWebViewClient(new AppWebViewClient());
         webView.setWebChromeClient(new AppWebChromeClient());
         if (savedInstanceState == null || webView.restoreState(savedInstanceState) == null) {
@@ -158,6 +176,110 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private final class FilesBridge {
+        @JavascriptInterface
+        public boolean exportBackup(String json, final String fileName) {
+            if (activityDestroyed) return false;
+            try {
+                if (!backupExport.begin(json)) return false;
+            } catch (IllegalArgumentException error) {
+                notifyBackupResult("error", "备份内容为空或超过 50 MB，请减少题库后重试。");
+                return true;
+            }
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (activityDestroyed || isFinishing() || webView == null) {
+                        backupExport.abandon();
+                        return;
+                    }
+                    if (!START_URL.equals(webView.getUrl()) || pendingFileSelection != null) {
+                        backupExport.complete(false, null, backupResult);
+                        return;
+                    }
+                    Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType("application/json");
+                    intent.putExtra(Intent.EXTRA_TITLE, LocalJsonFiles.safeFileName(fileName));
+                    intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                    try {
+                        startActivityForResult(intent, BACKUP_REQUEST_CODE);
+                    } catch (RuntimeException error) {
+                        backupExport.complete(false, null, backupResult);
+                    }
+                }
+            });
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean writeCheckpoint(String bankId, String json) {
+            // JavascriptInterface executes on WebView's bridge thread. Complete
+            // the atomic write before returning to the answer event in JavaScript.
+            return !activityDestroyed && checkpointFiles.write(bankId, json);
+        }
+
+        @JavascriptInterface
+        public String readCheckpoint(String bankId) {
+            return activityDestroyed ? CheckpointFiles.READ_ERROR : checkpointFiles.read(bankId);
+        }
+
+        @JavascriptInterface
+        public boolean removeCheckpoint(String bankId) {
+            return !activityDestroyed && checkpointFiles.remove(bankId);
+        }
+    }
+
+    private final BackupExportOperation.Result backupResult = new BackupExportOperation.Result() {
+        @Override
+        public void finished(String status, String message) {
+            notifyBackupResult(status, message);
+        }
+    };
+
+    private void notifyBackupResult(final String status, final String message) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (activityDestroyed || isFinishing() || webView == null) return;
+                String script = "window.ShitiBackupUI && typeof window.ShitiBackupUI.exportFinished === 'function'"
+                    + " && window.ShitiBackupUI.exportFinished(" + JSONObject.quote(status) + ","
+                    + JSONObject.quote(message) + ");";
+                webView.evaluateJavascript(script, null);
+            }
+        });
+    }
+
+    private void receiveBackupDestination(int resultCode, Intent data) {
+        if (!backupExport.isBusy()) return;
+        if (resultCode != RESULT_OK) {
+            backupExport.complete(true, null, backupResult);
+            return;
+        }
+        final Uri destination;
+        try {
+            destination = data == null ? null : data.getData();
+            if (!canAccessDocument(destination, Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) {
+                backupExport.complete(false, null, backupResult);
+                return;
+            }
+        } catch (RuntimeException error) {
+            backupExport.complete(false, null, backupResult);
+            return;
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                backupExport.complete(false, new BackupExportOperation.Destination() {
+                    @Override
+                    public OutputStream open() throws IOException {
+                        return getContentResolver().openOutputStream(destination, "wt");
+                    }
+                }, backupResult);
+            }
+        }, "shiti-backup-export").start();
+    }
+
     @Override
     public void onBackPressed() {
         if (backDecisionPending) return;
@@ -187,6 +309,8 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        activityDestroyed = true;
+        backupExport.abandon();
         if (pendingFileSelection != null) {
             pendingFileSelection.onReceiveValue(null);
             pendingFileSelection = null;
@@ -202,33 +326,37 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == BACKUP_REQUEST_CODE) {
+            receiveBackupDestination(resultCode, data);
+            return;
+        }
         if (requestCode == FILE_REQUEST_CODE && pendingFileSelection != null) {
             ValueCallback<Uri[]> callback = pendingFileSelection;
             pendingFileSelection = null;
             Uri[] result = null;
             try {
                 Uri[] selected = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
-                if (selected != null && selected.length == 1 && canImportDocument(selected[0])) {
+                if (selected != null && selected.length == 1 && canAccessDocument(selected[0], Intent.FLAG_GRANT_READ_URI_PERMISSION)) {
                     result = selected;
                 } else if (resultCode == RESULT_OK) {
-                    Toast.makeText(this, "无法读取所选文件，请重新选择 DOCX 或 PDF", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "无法读取所选文件，请重新选择", Toast.LENGTH_SHORT).show();
                 }
             } catch (RuntimeException error) {
                 // A third-party picker/provider can return malformed or inaccessible data.
-                Toast.makeText(this, "无法读取所选文件，请重新选择 DOCX 或 PDF", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "无法读取所选文件，请重新选择", Toast.LENGTH_SHORT).show();
             }
             callback.onReceiveValue(result);
         }
     }
 
-    private boolean canImportDocument(Uri uri) {
+    private boolean canAccessDocument(Uri uri, int permission) {
         if (uri == null || !DocumentSelectionPolicy.isContentDocument(uri.toString())) return false;
         ProviderInfo provider = getPackageManager().resolveContentProvider(DocumentSelectionPolicy.providerAuthority(uri.toString()), 0);
         if (provider == null || provider.applicationInfo == null) return false;
-        boolean readGranted = checkUriPermission(uri, Process.myPid(), Process.myUid(),
-            Intent.FLAG_GRANT_READ_URI_PERMISSION) == PackageManager.PERMISSION_GRANTED;
+        boolean permissionGranted = checkUriPermission(uri, Process.myPid(), Process.myUid(),
+            permission) == PackageManager.PERMISSION_GRANTED;
         return DocumentSelectionPolicy.isAllowed(uri.toString(), provider.applicationInfo.uid,
-            Process.myUid(), readGranted);
+            Process.myUid(), permissionGranted);
     }
 
     private static boolean isAppResource(Uri uri) {
@@ -299,16 +427,15 @@ public final class MainActivity extends Activity {
         @Override
         public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
                                          FileChooserParams params) {
+            if (backupExport.isBusy()) return false;
             if (pendingFileSelection != null) pendingFileSelection.onReceiveValue(null);
             pendingFileSelection = callback;
 
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             intent.addCategory(Intent.CATEGORY_OPENABLE);
-            intent.setType("*/*");
-            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] {
-                "application/pdf",
-                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-            });
+            String[] types = LocalJsonFiles.acceptedMimeTypes(params.getAcceptTypes());
+            intent.setType(types.length == 1 ? types[0] : "*/*");
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, types);
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             try {
                 startActivityForResult(intent, FILE_REQUEST_CODE);
@@ -359,5 +486,186 @@ final class DocumentSelectionPolicy {
 
     static boolean isAllowed(String uri, int providerUid, int appUid, boolean readGranted) {
         return isContentDocument(uri) && readGranted && providerUid >= 0 && providerUid != appUid;
+    }
+}
+
+/** Shared limits and UTF-8 streaming; never accepts paths supplied by JavaScript. */
+final class LocalJsonFiles {
+    static final int MAX_BYTES = 50 * 1024 * 1024;
+    private LocalJsonFiles() {}
+
+    static boolean withinLimit(String value) {
+        if (value == null || value.isEmpty() || value.length() > MAX_BYTES) return false;
+        long bytes = 0;
+        for (int index = 0; index < value.length(); index++) {
+            char c = value.charAt(index);
+            if (c < 0x80) bytes++;
+            else if (c < 0x800) bytes += 2;
+            else if (Character.isHighSurrogate(c) && index + 1 < value.length()
+                && Character.isLowSurrogate(value.charAt(index + 1))) { bytes += 4; index++; }
+            else bytes += Character.isSurrogate(c) ? 1 : 3;
+            if (bytes > MAX_BYTES) return false;
+        }
+        return true;
+    }
+
+    static void writeUtf8(String json, OutputStream output) throws IOException {
+        BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(output, StandardCharsets.UTF_8));
+        writer.write(json);
+        writer.flush();
+    }
+
+    static String safeFileName(String value) {
+        String name = value == null ? "" : value.trim();
+        name = name.replaceAll("[\\\\/\\p{Cntrl}]", "_");
+        if (name.length() > 100) name = name.substring(0, 100);
+        if (name.isEmpty() || ".".equals(name) || "..".equals(name)) name = "shiti-backup";
+        if (!name.toLowerCase(Locale.ROOT).endsWith(".json")) name += ".json";
+        return name;
+    }
+
+    static String[] acceptedMimeTypes(String[] accepted) {
+        boolean json = false, questions = false;
+        if (accepted != null) for (String value : accepted) {
+            if (value == null) continue;
+            for (String token : value.toLowerCase(Locale.ROOT).split(",")) {
+                String type = token.trim();
+                json |= "application/json".equals(type) || ".json".equals(type);
+                questions |= "application/pdf".equals(type) || ".pdf".equals(type)
+                    || ".docx".equals(type)
+                    || "application/vnd.openxmlformats-officedocument.wordprocessingml.document".equals(type);
+            }
+        }
+        if (json && !questions) return new String[] { "application/json" };
+        if (json) return new String[] { "application/json", "application/pdf",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document" };
+        return new String[] { "application/pdf",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document" };
+    }
+
+    static String checkpointName(String bankId) {
+        if (bankId == null || bankId.isEmpty() || bankId.length() > 4096) throw new IllegalArgumentException();
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(bankId.getBytes(StandardCharsets.UTF_8));
+            StringBuilder name = new StringBuilder(69);
+            final String hex = "0123456789abcdef";
+            for (byte part : hash) name.append(hex.charAt((part & 0xff) >>> 4)).append(hex.charAt(part & 15));
+            return name.append(".json").toString();
+        } catch (NoSuchAlgorithmException error) {
+            throw new IllegalStateException(error);
+        }
+    }
+}
+
+/** One export at a time; selection cancellation never opens a destination. */
+final class BackupExportOperation {
+    interface Destination { OutputStream open() throws IOException; }
+    interface Result { void finished(String status, String message); }
+    private String json;
+    private boolean busy;
+    private boolean claimed;
+
+    synchronized boolean begin(String value) {
+        if (busy) return false;
+        if (!LocalJsonFiles.withinLimit(value)) throw new IllegalArgumentException();
+        json = value; busy = true; claimed = false;
+        return true;
+    }
+    synchronized boolean isBusy() { return busy; }
+    synchronized void abandon() { json = null; busy = false; claimed = true; }
+
+    void complete(boolean cancelled, Destination destination, Result callback) {
+        final String value;
+        synchronized (this) {
+            if (!busy || claimed) return;
+            claimed = true; value = json; json = null;
+        }
+        String status = "error", message = "备份保存失败，请重新选择保存位置。";
+        try {
+            if (cancelled) { status = "cancelled"; message = "已取消导出。"; }
+            else if (destination != null) {
+                try (OutputStream output = destination.open()) {
+                    if (output == null) throw new IOException();
+                    LocalJsonFiles.writeUtf8(value, output);
+                }
+                status = "saved"; message = "备份已保存。";
+            }
+        } catch (IOException error) {
+            // Never include provider errors or backup contents in messages or logs.
+        } catch (RuntimeException error) {
+            // Includes permission revoked between selection and opening the URI.
+        } finally {
+            synchronized (this) { busy = false; }
+        }
+        callback.finished(status, message);
+    }
+}
+
+/** Synchronous durable journal, isolated from the optional user-selected export. */
+final class CheckpointFiles {
+    static final String READ_ERROR = "!shiti-checkpoint-read-error";
+    private static final Object LOCK = new Object();
+    private final File directory;
+    CheckpointFiles(File directory) { this.directory = directory; }
+
+    boolean write(String bankId, String json) {
+        if (!LocalJsonFiles.withinLimit(json)) return false;
+        synchronized (LOCK) {
+            FileOutputStream output = null;
+            AtomicFile file = null;
+            try {
+                File target = new File(directory, LocalJsonFiles.checkpointName(bankId));
+                if (!directory.isDirectory() && !directory.mkdirs()) return false;
+                file = new AtomicFile(target);
+                output = file.startWrite();
+                LocalJsonFiles.writeUtf8(json, output);
+                output.getFD().sync();
+                file.finishWrite(output);
+                return true;
+            } catch (IOException error) {
+                rollback(file, output);
+                return false;
+            } catch (RuntimeException error) {
+                rollback(file, output);
+                return false;
+            }
+        }
+    }
+
+    private static void rollback(AtomicFile file, FileOutputStream output) {
+        if (file == null || output == null) return;
+        try { file.failWrite(output); } catch (RuntimeException ignored) { /* Report failure through the bridge. */ }
+    }
+
+    String read(String bankId) {
+        synchronized (LOCK) {
+            try {
+                File target = new File(directory, LocalJsonFiles.checkpointName(bankId));
+                if (directory.exists() && (!directory.isDirectory() || !directory.canRead())) return READ_ERROR;
+                if (!target.exists() && !new File(target.getPath() + ".bak").exists()) return null;
+                AtomicFile file = new AtomicFile(target);
+                try (InputStream input = file.openRead(); ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
+                    byte[] buffer = new byte[8192];
+                    int count;
+                    while ((count = input.read(buffer)) != -1) {
+                        if ((long) bytes.size() + count > LocalJsonFiles.MAX_BYTES) return READ_ERROR;
+                        bytes.write(buffer, 0, count);
+                    }
+                    return new String(bytes.toByteArray(), StandardCharsets.UTF_8);
+                }
+            } catch (IOException error) { return READ_ERROR; }
+            catch (RuntimeException error) { return READ_ERROR; }
+        }
+    }
+
+    boolean remove(String bankId) {
+        synchronized (LOCK) {
+            try {
+                File target = new File(directory, LocalJsonFiles.checkpointName(bankId));
+                new AtomicFile(target).delete();
+                return !target.exists() && !new File(target.getPath() + ".bak").exists()
+                    && !new File(target.getPath() + ".new").exists();
+            } catch (RuntimeException error) { return false; }
+        }
     }
 }

@@ -5,12 +5,12 @@
 | 文件 | 职责 |
 | --- | --- |
 | [AndroidManifest.xml](AndroidManifest.xml) | 应用包名、版本、最低 Android 版本、启动 Activity 和主题配置 |
-| [MainActivity.java](src/com/shiti/app/MainActivity.java) | 加载离线页面，处理系统文件选择、返回手势及主题同步 |
+| [MainActivity.java](src/com/shiti/app/MainActivity.java) | 加载离线页面，处理系统文件选择、备份导出、同步续答检查点、返回手势及主题同步 |
 | [ic_launcher.xml](res/drawable/ic_launcher.xml) | 与应用内标识一致的安装图标 |
 | [日间主题](res/values/styles.xml) | 日间窗口与系统栏样式 |
 | [夜间主题](res/values-night/styles.xml) | 系统夜间模式下的窗口与系统栏样式 |
 
-MainActivity 通过应用内部地址加载打包资源，不依赖外部网站或业务服务器。DOCX/PDF 文件通过 Android 系统文件选择器获取；返回操作交由页面统一处理，保留未完成的作答。
+MainActivity 通过应用内部地址加载打包资源，不依赖外部网站或业务服务器。DOCX/PDF 及 JSON 备份通过 Android 系统文件选择器获取；备份导出使用系统创建文档界面并只写入授权目标。续答检查点保存在应用私有目录，以题库 ID 哈希命名，通过 AtomicFile 同步写入和 fsync 完成。返回操作交由页面统一处理，保留未完成的作答。
 
 源码使用 JDK 17 和 Android SDK Platform 23 编译，安装运行要求 Android 8.0 及以上。Java 代码兼容项目使用的 `dx` 构建工具。
 

@@ -2,6 +2,7 @@
 (function (root) {
 'use strict';
 const asInt = (value, fallback = 0) => Number.isFinite(Number(value)) ? Math.trunc(Number(value)) : fallback;
+const boundedCount = value => Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.trunc(value)));
 const answerOf = q => Array.isArray(q.answer) ? q.answer.map(x => String(x).toUpperCase()) : String(q.answer || '').toUpperCase().replace(/[^A-Z]/g, '').split('');
 const sameAnswers = (a, b) => [...a].sort().join('') === [...b].sort().join('');
 function randShuffle(items) {
@@ -41,7 +42,10 @@ function cloneStudyData(value) {
 }
 
 function normalizeProgress(saved) {
-  saved = cloneStudyData(saved || {});
+  // Session checkpoints are validated separately; do not duplicate their
+  // question order or let a corrupt checkpoint prevent learning records loading.
+  saved = cloneStudyData(Object.fromEntries(['answers', 'wrongMap', 'wrongArchive', 'bookmarks', 'lastIndex', 'exams']
+    .map(key => [key, saved?.[key]])));
   const answers = saved.answers || {};
   const wrongMap = saved?.wrongMap || Object.fromEntries(
     Object.entries(answers).filter(([, answer]) => answer?.correct === false).map(([id]) => [id, { streak: 0 }])
@@ -62,6 +66,114 @@ function questionType(question) {
   return questionTypes.find(type => type.kind === question?.kind) || questionTypes[0];
 }
 
+const sessionModes = ['practice', 'random', 'exam', 'memorize', 'wrong', 'archive', 'bookmarks'];
+const paperCountKeys = ['singleCount', 'multipleCount', 'judgmentCount'];
+const examSettingKeys = [...paperCountKeys, 'singleScore', 'multipleScore', 'judgmentScore', 'shuffleOptions'];
+const randomSettingKeys = [...paperCountKeys, 'shuffleOptions'];
+const snapshotKeys = ['version', 'bankId', 'bankFingerprint', 'mode', 'index', 'questionIds', 'optionOrders',
+  'responses', 'revealed', 'attempted', 'visited', 'elapsedMs', 'examSettings', 'randomSettings', 'questionMapOpen'];
+const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
+function record(value) { return value !== null && typeof value === 'object' && !Array.isArray(value); }
+function exactKeys(value, keys) {
+  return record(value) && Object.keys(value).length === keys.length && keys.every(key => own(value, key));
+}
+function questionFingerprint(bank) {
+  // A content-change detector, not an authenticity signature. Hash one question
+  // at a time so a large bank never needs a second full serialized copy.
+  let first = 2166136261, second = 5381, length = 0;
+  for (const question of bank.questions) {
+    const text = JSON.stringify([String(question.id), question.kind, question.number ?? null, question.stem,
+      question.options.map(option => [option.key, option.text]), answerOf(question), question.explanation ?? '']);
+    length += text.length;
+    for (let index = 0; index < text.length; index++) {
+      const code = text.charCodeAt(index);
+      first = Math.imul(first ^ code, 16777619);
+      second = Math.imul(second, 33) ^ code;
+    }
+  }
+  return `q1:${bank.questions.length}:${length}:${(first >>> 0).toString(16)}:${(second >>> 0).toString(16)}`;
+}
+function validateSession(snapshot, bank, fingerprint) {
+  const invalid = () => { throw new Error('续答记录损坏或与当前题库不兼容。'); };
+  const value = cloneStudyData(snapshot);
+  if (!bank || !Array.isArray(bank.questions) || !exactKeys(value, snapshotKeys) || value.version !== 1 ||
+      value.bankId !== String(bank.id) || value.bankFingerprint !== fingerprint || !sessionModes.includes(value.mode) ||
+      !Number.isSafeInteger(value.elapsedMs) || value.elapsedMs < 0 || typeof value.questionMapOpen !== 'boolean') invalid();
+  const bankQuestions = new Map(bank.questions.map(question => [String(question.id), question]));
+  if (bankQuestions.size !== bank.questions.length) invalid();
+  const ids = value.questionIds;
+  if (!Array.isArray(ids) || !ids.length || ids.length > bankQuestions.size || new Set(ids).size !== ids.length ||
+      ids.some(id => typeof id !== 'string' || !bankQuestions.has(id)) ||
+      !Number.isInteger(value.index) || value.index < 0 || value.index >= ids.length) invalid();
+  const idSet = new Set(ids);
+  const dictionary = data => record(data) && Object.keys(data).every(id => idSet.has(id));
+  const idList = data => Array.isArray(data) && new Set(data).size === data.length && data.every(id => typeof id === 'string' && idSet.has(id));
+  if (!dictionary(value.optionOrders) || !dictionary(value.responses) || !dictionary(value.revealed) ||
+      !idList(value.attempted) || !idList(value.visited) || !value.visited.includes(ids[value.index])) invalid();
+  for (const [settings, keys] of [[value.examSettings, examSettingKeys], [value.randomSettings, randomSettingKeys]]) {
+    if (!exactKeys(settings, keys) || typeof settings.shuffleOptions !== 'boolean' ||
+        !paperCountKeys.every(key => Number.isSafeInteger(settings[key]) && settings[key] >= 0)) invalid();
+  }
+  if (!['singleScore', 'multipleScore', 'judgmentScore'].every(key => {
+    const score = value.examSettings[key];
+    return Number.isFinite(score) && score >= 0 && score <= 1000 && Number.isInteger(score * 2);
+  })) invalid();
+  const paper = value.mode === 'exam' || value.mode === 'random';
+  const settings = value.mode === 'exam' ? value.examSettings : value.randomSettings;
+  const counts = { single: 0, multiple: 0, judgment: 0 };
+  let previousKind = -1;
+  const questions = ids.map(id => {
+    const question = bankQuestions.get(id);
+    const typeIndex = questionTypes.findIndex(type => type.kind === question.kind);
+    if (typeIndex < 0 || !Array.isArray(question.options) || !question.options.length) invalid();
+    if (paper && typeIndex < previousKind) invalid();
+    previousKind = typeIndex;
+    counts[question.kind]++;
+    const shuffled = paper && settings.shuffleOptions && question.kind !== 'judgment';
+    if (own(value.optionOrders, id) !== shuffled) invalid();
+    if (!shuffled) return question;
+    const order = value.optionOrders[id];
+    const optionsByKey = new Map(question.options.map(option => [String(option.key).toUpperCase(), option]));
+    if (!Array.isArray(order) || order.length !== optionsByKey.size || new Set(order).size !== order.length ||
+        order.some(key => typeof key !== 'string' || !optionsByKey.has(key))) invalid();
+    const options = order.map((sourceKey, index) => ({ ...optionsByKey.get(sourceKey), key: String.fromCharCode(65 + index), sourceKey }));
+    const originalAnswer = answerOf(question);
+    return { ...question, options, originalAnswer, answer: options.filter(option => originalAnswer.includes(option.sourceKey)).map(option => option.key) };
+  });
+  if (paper && questionTypes.some(type => counts[type.kind] !== settings[type.kind + 'Count'])) invalid();
+  if (['practice', 'memorize'].includes(value.mode) &&
+      (ids.length !== bank.questions.length || ids.some((id, index) => id !== String(bank.questions[index].id)))) invalid();
+  const byId = new Map(questions.map(question => [String(question.id), question]));
+  const attempted = new Set(value.attempted);
+  for (const [id, selected] of Object.entries(value.responses)) {
+    const question = byId.get(id);
+    if (!Array.isArray(selected) || new Set(selected).size !== selected.length ||
+        selected.some(key => typeof key !== 'string' || !question.options.some(option => option.key === key)) ||
+        (question.kind !== 'multiple' && selected.length > 1) ||
+        (selected.length && !attempted.has(id) && (value.mode !== 'practice' || !own(value.revealed, id)))) invalid();
+  }
+  for (const [id, revealed] of Object.entries(value.revealed)) {
+    const selected = value.responses[id];
+    if (!record(revealed) || Object.keys(revealed).some(key => !['correct', 'wrongResult'].includes(key)) ||
+        typeof revealed.correct !== 'boolean' || !selected?.length ||
+        revealed.correct !== sameAnswers(selected, answerOf(byId.get(id)))) invalid();
+    if (revealed.wrongResult != null) {
+      const result = revealed.wrongResult;
+      if (!exactKeys(result, ['streak', 'cleared']) || !Number.isInteger(result.streak) || result.streak < 0 || result.streak > 3 ||
+          result.cleared !== (result.streak === 3) || (!revealed.correct && result.streak !== 0) ||
+          (revealed.correct && result.streak === 0)) invalid();
+    }
+  }
+  if (value.mode === 'exam' && Object.keys(value.revealed).length) invalid();
+  if (value.mode === 'memorize' && (Object.keys(value.responses).length || Object.keys(value.revealed).length || value.attempted.length)) invalid();
+  return { snapshot: value, questions };
+}
+function normalizeSession(snapshot, bank) {
+  if (snapshot === null) return null;
+  try { return validateSession(snapshot, bank, questionFingerprint(bank)).snapshot; }
+  catch { throw new Error('续答记录损坏或与当前题库不兼容。'); }
+}
+
 function createState() {
 return {
   banks: [], bank: null, questions: [], view: 'home', mode: 'practice',
@@ -78,6 +190,7 @@ return {
 };
 }
 function create(state) {
+let bankFingerprint = state.bank ? questionFingerprint(state.bank) : null;
 function readProgress() {
   return state.progress;
 }
@@ -103,8 +216,8 @@ function recordStudyAnswer(progress, question, selected, correct) {
   const answer = { selected: canonicalSelection(question, selected), correct, at: Date.now() };
   if (state.mode === 'archive') {
     const entry = progress.wrongArchive[id];
-    entry.attempts = asInt(entry.attempts) + 1;
-    entry.correctAttempts = asInt(entry.correctAttempts) + (correct ? 1 : 0);
+    entry.attempts = boundedCount(asInt(entry.attempts) + 1);
+    entry.correctAttempts = Math.min(entry.attempts, boundedCount(asInt(entry.correctAttempts) + (correct ? 1 : 0)));
     entry.lastAnswer = answer;
     return null;
   }
@@ -257,7 +370,7 @@ function finishSession() {
       }
     }
   }
-  const duration = Math.round((Date.now() - state.sessionStartedAt) / 1000);
+  const duration = Math.round(boundedCount(Date.now() - state.sessionStartedAt) / 1000);
   const result = { mode: state.mode, questions: [...state.sessionQuestions], responses: cloneStudyData(responses), wrongResults, score, total, correct, wrong: state.sessionQuestions.length - correct - unanswered, unanswered, duration, visited: [...state.visited] };
   if (exam) {
     p.exams.unshift({ score, total, correct, count: state.sessionQuestions.length, at: Date.now() });
@@ -279,8 +392,10 @@ function leaveSession(view = 'home') {
 }
 function applyBank(bank, saved) {
   const progress = normalizeProgress(saved);
+  const fingerprint = questionFingerprint(bank);
   if (String(state.bank?.id) !== String(bank.id)) { state.examDraft = null; state.randomDraft = null; }
   state.bank = bank;
+  bankFingerprint = fingerprint;
   state.questions = bank.questions || [];
   state.progress = progress;
   state.view = 'home'; state.sessionQuestions = []; state.index = 0;
@@ -289,6 +404,7 @@ function applyBank(bank, saved) {
   return Boolean(saved && (!saved.wrongMap || !saved.wrongArchive));
 }
 function clearBank() {
+  bankFingerprint = null;
   state.bank = null; state.questions = []; state.progress = normalizeProgress(null);
   state.sessionQuestions = []; state.responses = {}; state.revealed = {}; state.examResult = null;
   state.examDraft = null; state.randomDraft = null;
@@ -325,6 +441,39 @@ function unansweredCount() {
   const attempted = new Set(state.attempted);
   return state.sessionQuestions.filter(q => !attempted.has(String(q.id)) || !(state.responses[q.id] || []).length).length;
 }
+function sessionSnapshot() {
+  if (!state.bank || state.examResult || !state.sessionQuestions.length || (!isSessionView() && !state.suspendedSession)) return null;
+  const stoppedAt = state.suspendedSession ? state.suspendedAt : Date.now();
+  const settingCopy = (settings, keys) => Object.fromEntries(keys.map(key => [key, settings[key]]));
+  return cloneStudyData({
+    version: 1, bankId: String(state.bank.id), bankFingerprint,
+    mode: state.mode, index: state.index, questionIds: state.sessionQuestions.map(question => String(question.id)),
+    optionOrders: Object.fromEntries(state.sessionQuestions.filter(question => question.originalAnswer)
+      .map(question => [String(question.id), question.options.map(option => option.sourceKey)])),
+    responses: state.responses, revealed: state.revealed, attempted: state.attempted, visited: state.visited,
+    elapsedMs: boundedCount(stoppedAt - state.sessionStartedAt),
+    examSettings: settingCopy(state.examSettings, examSettingKeys), randomSettings: settingCopy(state.randomSettings, randomSettingKeys),
+    questionMapOpen: state.questionMapOpen,
+  });
+}
+function restoreSession(snapshot) {
+  if (!snapshot || !state.bank) return false;
+  try {
+    const restored = validateSession(snapshot, state.bank, bankFingerprint);
+    const value = restored.snapshot;
+    if (value.mode === 'archive' && value.questionIds.some(id => !own(state.progress.wrongArchive, id))) return false;
+    const now = Date.now();
+    Object.assign(state, {
+      mode: value.mode, index: value.index, sessionQuestions: restored.questions,
+      responses: value.responses, revealed: value.revealed, attempted: value.attempted, visited: value.visited,
+      examSettings: value.examSettings, randomSettings: value.randomSettings,
+      questionMapOpen: value.questionMapOpen, sessionStartedAt: now - value.elapsedMs,
+      view: 'home', suspendedSession: true, suspendedAt: now, examResult: null, reviewIndex: 0,
+      examDraft: null, randomDraft: null, sideOpen: false, backPressAt: 0,
+    });
+    return true;
+  } catch { return false; }
+}
 function toggleBookmark() {
   const q = currentQuestion(); if (!q) return null;
   const p = readProgress(), id = String(q.id);
@@ -335,7 +484,7 @@ function toggleBookmark() {
 return { readProgress, stats, archiveStats, currentQuestion, isSessionView, sessionTypePosition, questionStatus,
   applyBank, clearBank, startSession, selectAnswer, submitAnswer, retryQuestion, jumpQuestion,
   startExam: settings => startPaper('exam', settings), startRandom: settings => startPaper('random', settings),
-  leaveSession, resumeSession, finishSession, unansweredCount, toggleBookmark };
+  leaveSession, resumeSession, finishSession, unansweredCount, toggleBookmark, sessionSnapshot, restoreSession };
 }
-root.ShitiStudy = { createState, create, asInt, answerOf, sameAnswers, normalizeProgress, questionTypes, questionType };
+root.ShitiStudy = { createState, create, asInt, answerOf, sameAnswers, normalizeProgress, normalizeSession, questionTypes, questionType };
 })(typeof window !== 'undefined' ? window : globalThis);

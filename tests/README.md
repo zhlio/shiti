@@ -4,6 +4,15 @@
 
 | 命令 | 验证内容 |
 | --- | --- |
+| `node tests/session-model.cjs` | 七模式快照、乱序恢复、计时与损坏快照拒绝 |
+| `node tests/resume-browser.cjs` | 重启、按库续答、阻塞数据库后直接终止页面进程的恢复 |
+| `node tests/checkpoint.cjs` | 同步检查点、版本顺序、损坏记录和删除/恢复隔离 |
+| `node tests/repository-audit.cjs` | 异常版本处理及备份恢复失败保留未载入库的最新作答 |
+| `node tests/backup.cjs` | 备份校验、恶意文件、默认保留/覆盖和回退存储原子恢复 |
+| `node tests/backup-storage-browser.cjs` | 真实 IndexedDB 整批回滚及 DOCX/内置库备份往返 |
+| `node tests/backup-native.cjs` | 原生导出成功/失败/取消、权限策略与原子检查点 |
+| `node tests/features-ui.cjs` | 窄屏深浅色备份弹窗、恢复交互锁、万题分页与跳转 |
+| `node tests/backup-large.cjs` | 按需大型验证：13 万题及历史续答完整备份往返 |
 | `node tests/modules.cjs` | 独立模型、只读渲染、快照与删除竞态，无 DOM 或存储全局依赖 |
 | `node tests/smoke.cjs` | 练习、考试、弹窗、错题与收藏、判断题和内置题库安装 |
 | `node tests/smoke.cjs --legacy-webview` | 缺少 `structuredClone` 时的答题与记录保存 |
@@ -37,3 +46,5 @@ node tests/layout.cjs
 开发约束见 [AGENTS.md](../AGENTS.md)，界面验收标准见 [UI 规范](../docs/UI_STYLE_GUIDE.md)。
 
 浏览器检查通过 `browser-process.cjs` 共享退出清理逻辑，先等待浏览器结束，再删除临时数据目录。
+
+大库备份检查占用较多内存，应单独运行。浏览器强杀检查验证 Chromium 页面进程与同步检查点恢复；Android 原子文件由 JVM 故障注入测试验证，系统文件选择器与厂商杀后台行为还需 APK 实机测试。

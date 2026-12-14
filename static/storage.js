@@ -10,6 +10,7 @@ const DATABASE_NAME = "shuati-local-v1";
 const DATABASE_VERSION = 1;
 const LOCAL_BANKS_KEY = `${DATABASE_NAME}:banks`;
 const LOCAL_PROGRESS_KEY = `${DATABASE_NAME}:progress`;
+const LOCAL_SNAPSHOT_KEY = `${DATABASE_NAME}:snapshot`;
 let databasePromise;
 
 function isSecurityError(error) {
@@ -18,8 +19,10 @@ function isSecurityError(error) {
 
 function readLocal(key) {
   try {
-    const raw = globalThis.localStorage.getItem(key);
-    const entries = raw ? JSON.parse(raw) : {};
+    const snapshot = globalThis.localStorage.getItem(LOCAL_SNAPSHOT_KEY);
+    const raw = snapshot || globalThis.localStorage.getItem(key);
+    const parsed = raw ? JSON.parse(raw) : {};
+    const entries = snapshot ? parsed[key === LOCAL_BANKS_KEY ? "banks" : "progress"] : parsed;
     if (!entries || typeof entries !== "object" || Array.isArray(entries)) {
       throw new Error("本地题库数据格式不正确。");
     }
@@ -34,7 +37,12 @@ function readLocal(key) {
 
 function writeLocal(key, value) {
   try {
-    globalThis.localStorage.setItem(key, JSON.stringify(value));
+    const raw = globalThis.localStorage.getItem(LOCAL_SNAPSHOT_KEY);
+    if (raw) {
+      const snapshot = JSON.parse(raw);
+      snapshot[key === LOCAL_BANKS_KEY ? "banks" : "progress"] = value;
+      globalThis.localStorage.setItem(LOCAL_SNAPSHOT_KEY, JSON.stringify(snapshot));
+    } else globalThis.localStorage.setItem(key, JSON.stringify(value));
   } catch (error) {
     throw new Error(error?.name === "QuotaExceededError"
       ? "浏览器本地存储空间不足，请删除不需要的题库后重试。"
@@ -252,6 +260,92 @@ async function saveProgress(bankId, progress) {
   return progress;
 }
 
+/** Read bank contents and their progress from one consistent transaction. */
+async function exportData() {
+  const db = await openDatabase();
+  if (!db) {
+    const banks = readLocal(LOCAL_BANKS_KEY), progress = readLocal(LOCAL_PROGRESS_KEY);
+    return Object.values(banks).map(bank => ({ bank, progress: progress[bank.id]?.data ?? null }));
+  }
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(["banks", "progress"], "readonly");
+    const entries = [];
+    const request = transaction.objectStore("banks").openCursor();
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) return;
+      const entry = { bank: cursor.value, progress: null };
+      entries.push(entry);
+      const progress = transaction.objectStore("progress").get(entry.bank.id);
+      progress.onsuccess = () => { entry.progress = progress.result?.data ?? null; };
+      cursor.continue();
+    };
+    transaction.oncomplete = () => resolve(entries);
+    transaction.onabort = transaction.onerror = () => reject(transaction.error || new Error("读取备份数据失败。"));
+  });
+}
+
+/** Restore a validated backup without partially replacing banks or progress. */
+async function restoreData(entries, options = {}) {
+  if (!Array.isArray(entries)) throw new Error("备份题库列表格式不正确。");
+  const snapshot = JSON.parse(JSON.stringify(entries));
+  const ids = new Set();
+  for (const entry of snapshot) {
+    if (!entry || !entry.bank || typeof entry.bank.id !== "string" || !entry.bank.id ||
+        !Array.isArray(entry.bank.questions) || !entry.bank.questions.length || ids.has(entry.bank.id)) {
+      throw new Error("备份题库 ID 或题目格式不正确。");
+    }
+    ids.add(entry.bank.id);
+  }
+  const overwrite = options.overwrite === true;
+  const result = { added: 0, updated: 0, skipped: 0 };
+  const db = await openDatabase();
+  if (!db) {
+    const banks = readLocal(LOCAL_BANKS_KEY), progress = readLocal(LOCAL_PROGRESS_KEY);
+    for (const entry of snapshot) {
+      const exists = Object.prototype.hasOwnProperty.call(banks, entry.bank.id);
+      if (exists && !overwrite) { result.skipped++; continue; }
+      result[exists ? "updated" : "added"]++;
+      banks[entry.bank.id] = entry.bank;
+      if (entry.progress == null) delete progress[entry.bank.id];
+      else progress[entry.bank.id] = { data: entry.progress, updated_at: new Date().toISOString() };
+    }
+    if (!result.added && !result.updated) return result;
+    // localStorage has no multi-key transaction. One atomic value becomes the
+    // authoritative pair only after setItem succeeds; older keys remain safe
+    // on quota failures or an interrupted import.
+    try {
+      globalThis.localStorage.setItem(LOCAL_SNAPSHOT_KEY, JSON.stringify({ banks, progress }));
+    } catch (error) {
+      throw new Error(error?.name === "QuotaExceededError" ? "本地存储空间不足，备份未恢复。" : "备份恢复失败，原有数据未改变。", { cause: error });
+    }
+    try {
+      globalThis.localStorage.removeItem?.(LOCAL_BANKS_KEY);
+      globalThis.localStorage.removeItem?.(LOCAL_PROGRESS_KEY);
+    } catch { /* The committed snapshot is authoritative; old keys are ignored. */ }
+    return result;
+  }
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(["banks", "progress"], "readwrite");
+    const banks = transaction.objectStore("banks"), progress = transaction.objectStore("progress");
+    let failure;
+    transaction.oncomplete = () => resolve(result);
+    transaction.onabort = transaction.onerror = () => reject(failure || transaction.error || new Error("备份恢复失败，原有数据未改变。"));
+    for (const entry of snapshot) {
+      const request = banks.get(entry.bank.id);
+      request.onsuccess = () => {
+        if (request.result && !overwrite) { result.skipped++; return; }
+        try {
+          result[request.result ? "updated" : "added"]++;
+          banks.put(entry.bank);
+          if (entry.progress == null) progress.delete(entry.bank.id);
+          else progress.put({ bankId: entry.bank.id, data: entry.progress, updated_at: new Date().toISOString() });
+        } catch (error) { failure = error; transaction.abort(); }
+      };
+    }
+  });
+}
+
 window.StudyStorage = {
   listBanks,
   saveBank,
@@ -260,5 +354,7 @@ window.StudyStorage = {
   deleteBank,
   getProgress,
   saveProgress,
+  exportData,
+  restoreData,
 };
 }

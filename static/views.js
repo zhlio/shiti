@@ -61,6 +61,7 @@ function shell(content) {
       <div class="bank-list">${state.banks.map(b => `<button class="bank-item ${String(bank?.id) === String(b.id) ? 'active' : ''}" data-action="select-bank" data-id="${escapeHtml(b.id)}" aria-label="${escapeHtml(b.title)}，长按重命名"><span class="bank-item-icon">${icon('file', 17)}</span><span class="bank-item-text" data-bank-title="${escapeHtml(b.id)}">${escapeHtml(b.title)}</span>${String(bank?.id) === String(b.id) ? '<span class="bank-active-dot"></span>' : ''}</button>`).join('')}</div>
       <button class="sidebar-add" data-action="open-import">${icon('upload', 18)}<span>导入新题库</span></button>
       ${bank ? `<button class="sidebar-delete" data-action="delete-bank">${icon('trash', 15)} 删除当前题库</button>` : ''}
+      <button class="sidebar-add backup-trigger" data-action="open-backup">${icon('file', 18)}<span>本地备份</span></button>
       <div class="sidebar-spacer"></div>
       <div class="sidebar-footer"><span class="footer-avatar">学</span><div><strong>我的学习空间</strong></div></div>
     </aside>
@@ -84,7 +85,8 @@ function suspendedModeLabel() {
 }
 function renderSuspendedSession() {
   if (!state.suspendedSession || !state.sessionQuestions.length) return '';
-  const answered = state.sessionQuestions.filter(q => state.attempted.includes(String(q.id)) && (state.responses[q.id] || []).length).length;
+  const attempted = new Set(state.attempted);
+  const answered = state.sessionQuestions.filter(q => attempted.has(String(q.id)) && (state.responses[q.id] || []).length).length;
   const detail = state.mode === 'memorize' ? `已看到 ${state.visited.length} / ${state.sessionQuestions.length} 题` : `本轮已作答 ${answered} / ${state.sessionQuestions.length} 题`;
   return `<section class="resume-card"><span class="resume-icon">${icon(state.mode === 'exam' ? 'exam' : state.mode === 'memorize' ? 'layers' : 'book', 23)}</span><div class="resume-copy"><span class="eyebrow">CONTINUE YOUR SESSION</span><h2>继续本轮${suspendedModeLabel()}</h2><p>停在第 ${state.index + 1} 题 · ${detail}，答题状态已保留</p></div><button class="primary-btn" data-action="resume-session">${state.mode === 'memorize' ? '继续背题' : state.mode === 'exam' ? '继续考试' : '继续答题'} ${icon('arrow', 17)}</button></section>`;
 }
@@ -138,17 +140,49 @@ function renderQuestionCard(q, context = 'practice', position, responses = state
   const explanation = shown ? `<div class="answer-panel ${context === 'memorize' ? 'memory-panel' : right ? 'right-panel' : 'wrong-panel'}"><div class="answer-heading"><span class="answer-icon">${icon(context === 'memorize' || right ? 'check' : 'info', 19)}</span><strong>${context === 'memorize' ? '知识解析' : context === 'review' ? '本题解析' : right ? '回答正确，继续保持！' : '再记住这个知识点'}</strong></div><div class="answer-row"><span>正确答案</span><strong>${escapeHtml(answerLabel(q, correct))}</strong></div>${context === 'review' ? `<div class="answer-row"><span>你的答案</span><strong>${selected.length ? escapeHtml(answerLabel(q, selected)) : '未作答'}</strong></div>` : ''}${wrongResult ? `<div class="streak-note">${wrongResult.cleared ? '已经连续答对 3 次，本题已移出错题重练，错题库仍会保留。' : wrongResult.streak ? `已连续答对 ${wrongResult.streak}/3 次，再接再厉。` : '本题已加入错题库并列入错题重练，连续答对 3 次后从错题重练移出。'}</div>` : ''}${inArchive ? `<div class="streak-note">本题在错题库练习 ${asInt(p.wrongArchive[q.id]?.attempts)} 次，答对 ${asInt(p.wrongArchive[q.id]?.correctAttempts)} 次。记录永久保留。</div>` : ''}${optionOrderNote}<div class="analysis-text">${escapeHtml(q.explanation && q.explanation !== '暂无' ? q.explanation : '这道题暂时没有详细解析。')}</div></div>` : '';
   return `<div class="question-card"><div class="question-top"><div class="question-meta"><span class="type-pill ${q.kind === 'multiple' ? 'multi' : ''}">${q.kind === 'judgment' ? '判断题' : q.kind === 'multiple' ? '多选题' : '单选题'}</span>${wrongBadge}</div>${context !== 'review' && state.view !== 'results' ? `<button class="bookmark-btn ${bookmarked ? 'bookmarked' : ''}" data-action="toggle-bookmark" aria-label="${bookmarked ? '取消收藏' : '收藏题目'}">${icon('star', 20)}</button>` : ''}</div><div class="question-title"><span class="question-ordinal">${String(position ?? (isSessionView() ? sessionTypePosition().position : state.index + 1)).padStart(2, '0')}.</span><h2>${escapeHtml(q.stem)}</h2></div><p class="selection-hint">${q.kind === 'judgment' ? '判断正误 · 请选择正确或错误' : q.kind === 'multiple' ? '多项选择 · 请选择所有正确答案' : '单项选择 · 请选择一个正确答案'}</p><div class="option-list">${options}</div>${explanation}</div>`;
 }
+const PAGE_SIZE = 60;
+let groupedSource = null, groupedQuestions = null;
+function sessionGroups() {
+  if (groupedSource === state.sessionQuestions) return groupedQuestions;
+  const groups = { single: [], multiple: [], judgment: [] };
+  state.sessionQuestions.forEach((question, index) => groups[questionType(question).kind].push({ question, index }));
+  groupedSource = state.sessionQuestions; groupedQuestions = groups;
+  return groups;
+}
+function pagination(total, current, requested) {
+  const pages = Math.ceil(total / PAGE_SIZE);
+  const page = Math.max(0, Math.min(pages - 1, Number.isInteger(requested) ? requested : Math.floor(current / PAGE_SIZE)));
+  return { page, pages, start: page * PAGE_SIZE, end: Math.min(total, (page + 1) * PAGE_SIZE) };
+}
+function renderPageControls(total, range, kind) {
+  if (total <= PAGE_SIZE) return '';
+  const action = kind ? 'map-page' : 'review-page';
+  const attribute = kind ? `data-kind="${kind}"` : '';
+  const label = kind ? questionTypes.find(type => type.kind === kind).label : '回顾';
+  return `<div class="question-page-controls"><div class="question-page-row"><button type="button" class="light-btn" data-action="${action}" ${attribute} data-page="${range.page - 1}" ${range.page === 0 ? 'disabled' : ''} aria-label="${label}上一页">上一页</button><span>${range.start + 1}–${range.end} / ${total}</span><button type="button" class="light-btn" data-action="${action}" ${attribute} data-page="${range.page + 1}" ${range.page + 1 === range.pages ? 'disabled' : ''} aria-label="${label}下一页">下一页</button></div><form class="question-jump-form" ${kind ? `data-jump-kind="${kind}"` : 'data-review-jump'}><label><span>跳到${label}第</span><input name="questionNumber" type="number" inputmode="numeric" min="1" max="${total}" required aria-label="${label}跳转题号"><span>题</span></label><button class="light-btn" type="submit">跳转</button></form></div>`;
+}
 function renderQuestionNav(progress = sessionTypePosition()) {
-  const grouped = { single: [], multiple: [], judgment: [] };
-  state.sessionQuestions.forEach((question, index) => {
-    grouped[questionType(question).kind].push({ question, index });
-  });
+  const grouped = sessionGroups();
   const groups = questionTypes.map(type => {
     const questions = grouped[type.kind];
     if (!questions.length) return '';
-    return `<section class="question-type-group" data-question-kind="${type.kind}" aria-labelledby="map-heading-${type.kind}"><h4 id="map-heading-${type.kind}">${type.label}</h4><div class="number-grid">${questions.map(({ question, index }, localIndex) => `<button class="number-btn ${index === state.index ? 'current' : ''} ${questionStatus(question)}" data-action="jump-question" data-index="${index}" aria-label="${type.label}第 ${localIndex + 1} 题" aria-current="${index === state.index ? 'true' : 'false'}">${localIndex + 1}</button>`).join('')}</div></section>`;
+    const current = Math.max(0, questions.findIndex(item => item.index === state.index));
+    const range = pagination(questions.length, current, state.questionPages?.[type.kind]);
+    return `<section class="question-type-group" data-question-kind="${type.kind}" aria-labelledby="map-heading-${type.kind}"><h4 id="map-heading-${type.kind}">${type.label}</h4><div class="number-grid">${questions.slice(range.start, range.end).map(({ question, index }, localIndex) => `<button class="number-btn ${index === state.index ? 'current' : ''} ${questionStatus(question)}" data-action="jump-question" data-index="${index}" aria-label="${type.label}第 ${range.start + localIndex + 1} 题" aria-current="${index === state.index ? 'true' : 'false'}">${range.start + localIndex + 1}</button>`).join('')}</div>${renderPageControls(questions.length, range, type.kind)}</section>`;
   }).join('');
   return `<div class="question-nav-card"><div class="question-nav-head"><div><span class="eyebrow">${progress.label}</span><h3>答题卡</h3></div><strong>${progress.position}<span> / ${progress.total}</span></strong></div>${groups}<div class="nav-legend"><span><i class="legend-current"></i> 当前</span><span><i class="legend-done"></i> ${state.mode === 'exam' ? '已作答' : '已完成'}</span><span><i class="legend-pending"></i> 未作答</span></div></div>`;
+}
+function renderReviewNavigation() {
+  const r = state.examResult;
+  if (!r) return '';
+  const range = pagination(r.questions.length, state.reviewIndex, state.reviewPage);
+  const visited = new Set(r.visited);
+  return `<div class="review-pagination"><div class="review-numbers">${r.questions.slice(range.start, range.end).map((item, localIndex) => {
+    const index = range.start + localIndex;
+    const selected = r.responses[item.id] || [];
+    const status = r.mode === 'memorize' ? visited.has(String(item.id)) ? 'right' : 'empty' : selected.length ? sameAnswers(selected, answerOf(item)) ? 'right' : 'wrong' : 'empty';
+    return `<button class="review-number ${index === state.reviewIndex ? 'active' : ''} ${status}" data-action="review-question" data-index="${index}" aria-label="查看第 ${index + 1} 题">${index + 1}</button>`;
+  }).join('')}</div>${renderPageControls(r.questions.length, range)}</div>`;
 }
 function renderSession() {
   const q = currentQuestion();
@@ -238,7 +272,7 @@ function renderResults() {
       <div><span>总用时</span><strong>${Math.floor(r.duration / 60)}<small> 分 ${r.duration % 60} 秒</small></strong></div>
     </div>
     <div class="review-heading"><div><span class="eyebrow">ANSWER REVIEW</span><h2>逐题回顾</h2></div><span>点击题号查看作答与解析</span></div>
-    <div class="review-numbers">${r.questions.map((item, i) => `<button class="review-number ${i === state.reviewIndex ? 'active' : ''} ${memorize ? r.visited.includes(String(item.id)) ? 'right' : 'empty' : (r.responses[item.id] || []).length ? sameAnswers(r.responses[item.id], answerOf(item)) ? 'right' : 'wrong' : 'empty'}" data-action="review-question" data-index="${i}" aria-label="查看第 ${i + 1} 题">${i + 1}</button>`).join('')}</div>
+    ${renderReviewNavigation()}
     <div class="review-status ${memorize || right ? 'review-right' : 'review-wrong'}">${icon(memorize || right ? 'check' : 'close', 18)} 第 ${state.reviewIndex + 1} 题 · ${status}</div>
     ${renderQuestionCard(q, memorize ? 'memorize' : 'review', state.reviewIndex + 1, r.responses, revealed)}
     <div class="review-bottom"><button class="light-btn" data-action="prev-review" ${state.reviewIndex === 0 ? 'disabled' : ''}>${icon('back', 17)} 上一题</button><button class="primary-btn" data-action="next-review" ${state.reviewIndex === r.questions.length - 1 ? 'disabled' : ''}>下一题 ${icon('arrow', 17)}</button></div>
@@ -269,6 +303,10 @@ function renderDialog() {
   if (dialog.type === 'appearance') {
     const preference = theme.getPreference();
     content = `<header class="ui-dialog-heading"><div class="ui-dialog-icon" aria-hidden="true">${icon('moon', 28)}</div><h2 class="ui-dialog-title" id="app-dialog-title">外观设置</h2><p class="ui-dialog-description" id="app-dialog-description">选择适合你的阅读方式</p></header><div class="appearance-options" role="group" aria-label="外观模式">${appearanceOptions.map(option => `<button class="appearance-option" data-action="set-appearance" data-theme="${option.value}" aria-pressed="${preference === option.value}"><span class="appearance-option-icon" aria-hidden="true">${icon(option.glyph, 22)}</span><span class="appearance-option-copy"><strong>${option.title}</strong><small>${option.description}</small></span><span class="appearance-option-check" aria-hidden="true">${preference === option.value ? icon('check', 16) : ''}</span></button>`).join('')}</div><div class="ui-dialog-actions single-action"><button class="primary-btn" data-action="cancel-dialog">完成</button></div>`;
+  } else if (dialog.type === 'backup') {
+    content = `<div class="ui-dialog-icon">${icon('file', 28)}</div><h2 class="ui-dialog-title" id="app-dialog-title">本地备份</h2><p class="ui-dialog-description" id="app-dialog-description">把题库、学习记录和未完成的答题保存为备份文件，换机或重装后可恢复。</p><div class="backup-actions"><button class="primary-btn" data-action="export-backup" ${dialog.busy ? 'disabled' : ''}>${icon('upload', 18)} 导出备份</button><button class="light-btn" data-action="choose-backup" ${dialog.busy ? 'disabled' : ''}>${icon('file', 18)} 选择备份文件</button><input id="backup-file-input" type="file" accept=".json,application/json" hidden ${dialog.busy ? 'disabled' : ''}></div><p class="ui-dialog-description">仅支持拾题导出的 JSON 备份，文件不超过 50 MB。请选择你自己的备份文件。</p><p class="backup-status" role="status">${escapeHtml(dialog.status)}</p><p class="dialog-field-error" role="alert">${escapeHtml(dialog.error)}</p><div class="ui-dialog-actions single-action"><button class="light-btn" data-action="cancel-dialog" ${dialog.busy ? 'disabled' : ''}>关闭</button></div>`;
+  } else if (dialog.type === 'backup-restore') {
+    content = `<div class="ui-dialog-icon">${icon('file', 28)}</div><h2 class="ui-dialog-title" id="app-dialog-title">恢复本地备份</h2><p class="ui-dialog-description" id="app-dialog-description">${escapeHtml(dialog.fileName)}</p><div class="backup-summary"><strong>${dialog.bankCount} 个题库 · ${dialog.questionCount} 道题</strong><span>其中 ${dialog.duplicates} 个题库已在本机存在</span></div><label class="backup-overwrite"><input type="checkbox" id="backup-overwrite" ${dialog.overwrite ? 'checked' : ''} ${dialog.busy ? 'disabled' : ''}><span><strong>替换重复题库及其学习记录</strong><small>默认保留本机的重复题库。勾选后，用备份中的题目、作答和续答记录替换它们，其他题库保留。</small></span></label><p class="ui-dialog-description">外观设置也会从备份恢复。</p><p class="backup-status" role="status">${escapeHtml(dialog.status)}</p><p class="dialog-field-error" role="alert">${escapeHtml(dialog.error)}</p><div class="ui-dialog-actions"><button class="light-btn" data-action="backup-home" ${dialog.busy ? 'disabled' : ''}>返回</button><button class="primary-btn" data-action="restore-backup" ${dialog.busy ? 'disabled' : ''}>恢复备份</button></div>`;
   } else if (dialog.type === 'import-guide') {
     content = `<div class="ui-dialog-icon">${icon('file', 28)}</div><h2 class="ui-dialog-title" id="app-dialog-title">导入前，请检查文件内容</h2><p class="ui-dialog-description" id="app-dialog-description">规范的题目、选项和答案，才能被准确识别。</p><p class="import-copy-hint">下方格式要求和示例可长按选择、复制，粘贴到其他 AI 软件，让其按要求整理题库文件。</p><div class="import-copy-content"><ul class="import-requirements"><li><strong>文件大小：</strong>文件不超过 20 MB；大型文档请拆分导入。</li><li><strong>DOCX：</strong>使用可编辑的文字，不支持旧版 .doc 或只有试题图片的文档。</li><li><strong>PDF：</strong>需含可选中的文字。扫描件、图片 PDF 请先转换为含文字的文件；本应用不识别图片中的文字。</li><li><strong>题目格式：</strong>题号用“1.”或“1、”，选项用“A.”“B.”分行排列；每题都需有“答案：”，可附“解析：”。多选答案写成“ACD”。</li><li><strong>判断题：</strong>使用“判断题”章节或“【判断题】”标记，答案写“正确 / 错误”“对 / 错”或“√ / ×”；可省略正确、错误选项。</li><li><strong>排版建议：</strong>单栏、逐题连续排列，避免复杂表格、多栏混排和题目间插图。缺少答案或格式不完整的题会跳过，导入后请核对题量与答案。</li></ul><p class="import-example-heading">排版示例 <span>可在框内上下滑动查看</span></p><div class="import-format-example" tabindex="0" role="region" aria-label="单选、多选、判断题排版示例"><p>1. 【单选题】1 + 1 等于几？<br>A. 1<br>B. 2<br>答案：B<br>解析：1 + 1 = 2。</p><p>2. 【多选题】以下哪些数是偶数？<br>A. 2<br>B. 3<br>C. 4<br>答案：AC<br>解析：2 和 4 是偶数。</p><p>3. 【判断题】2 + 2 = 4。<br>答案：正确<br>解析：两个 2 相加等于 4。</p></div></div><div class="ui-dialog-actions"><button class="light-btn" data-action="cancel-dialog">取消</button><button class="primary-btn" data-action="confirm-dialog">我已了解</button></div>`;
   } else if (dialog.type === 'rename-bank') {
@@ -281,7 +319,7 @@ function renderDialog() {
   return `<div class="ui-backdrop"><section class="ui-dialog ${dialog.type === 'appearance' ? 'appearance-dialog' : ''}" role="dialog" aria-modal="true" aria-labelledby="app-dialog-title" ${dialog.type !== 'finish' ? 'aria-describedby="app-dialog-description"' : ''}>${content}</section></div>`;
 }
 
-return { renderPage, renderSession, renderDialog, renderQuestionCard, renderResults };
+return { renderPage, renderSession, renderDialog, renderQuestionCard, renderResults, renderQuestionNav, renderReviewNavigation };
 }
 function renderToastContent(message, tone) {
   return `${icon(tone === 'error' ? 'close' : 'check', 17)}<span>${escapeHtml(message)}</span>`;

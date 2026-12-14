@@ -3,18 +3,38 @@ const app = document.getElementById('app');
 const toastRoot = document.getElementById('toast-root');
 const dialogRoot = document.getElementById('dialog-root');
 const state = window.ShitiStudy.createState();
+state.questionPages = {};
+state.reviewPage = null;
 const study = window.ShitiStudy.create(state);
+const checkpoint = {
+  write(id, text) {
+    if (window.ShitiFiles?.writeCheckpoint) {
+      if (!window.ShitiFiles.writeCheckpoint(id, text)) throw new Error('本机续答记录写入失败。');
+    } else localStorage.setItem('shiti:checkpoint:' + id, text);
+  },
+  read(id) {
+    const value = window.ShitiFiles?.readCheckpoint ? window.ShitiFiles.readCheckpoint(id) : localStorage.getItem('shiti:checkpoint:' + id);
+    if (value === '!shiti-checkpoint-read-error') throw new Error('本机续答记录暂时无法读取。');
+    return value;
+  },
+  remove(id) {
+    if (window.ShitiFiles?.removeCheckpoint) {
+      if (!window.ShitiFiles.removeCheckpoint(id)) throw new Error('本机续答记录清理失败。');
+    } else localStorage.setItem('shiti:checkpoint:' + id, '');
+  },
+};
 const repository = window.ShitiRepository.create(window.StudyStorage, {
   getItem: key => localStorage.getItem(key), setItem: (key, value) => localStorage.setItem(key, value),
-});
+}, checkpoint, window.ShitiBackup.normalizeProgress);
 const views = window.ShitiViews.create(state, study, window.ShitiStudy, window.ShitiTheme);
 const { asInt } = window.ShitiStudy;
 const { currentQuestion, isSessionView, questionStatus, readProgress } = study;
 const { appearanceOptions } = window.ShitiViews;
 
-function saveProgress(progress) {
-  state.progress = progress;
-  repository.saveProgress(state.bank.id, progress).catch(error => toast(`保存进度失败：${error.message}`, 'error'));
+function saveProgress(progress = state.progress) {
+  if (!state.bank || backupBusy) return;
+  const snapshot = { ...progress, session: study.sessionSnapshot() };
+  repository.saveProgress(state.bank.id, snapshot).catch(error => toast(`保存进度失败：${error.message}`, 'error'));
   const count = Object.keys(progress.wrongArchive).length;
   document.querySelectorAll('[data-wrong-count]').forEach(element => { element.textContent = count; });
 }
@@ -35,7 +55,11 @@ async function loadBank(id) {
     const loaded = await repository.loadBank(id);
     if (request !== bankLoadSequence) return false;
     const needsMigration = study.applyBank(loaded.bank, loaded.progress);
-    if (needsMigration) saveProgress(state.progress);
+    state.questionPages = {}; state.reviewPage = null;
+    const restored = loaded.progress?.session ? study.restoreSession(loaded.progress.session) : false;
+    if (loaded.warning) toast(loaded.warning, 'error');
+    if (loaded.progress?.session && !restored) toast('上次练习与题库不匹配，已保留学习记录，请重新开始。');
+    if (needsMigration || (loaded.progress?.session && !restored)) saveProgress(state.progress);
     repository.rememberBank(id);
     render();
     return true;
@@ -77,13 +101,15 @@ function showSession() {
 }
 function returnHome() {
   study.leaveSession('home');
+  saveProgress();
   render(); scrollTo({ top: 0, behavior: 'instant' });
 }
 function openSetup(view) {
   study.leaveSession(view);
+  saveProgress();
   render(); scrollTo({ top: 0, behavior: 'instant' });
 }
-function resumeSession() { if (study.resumeSession()) showSession(); }
+function resumeSession() { if (study.resumeSession()) { saveProgress(); showSession(); } }
 function closeSideMenu() {
   state.sideOpen = false;
   const sidebar = document.querySelector('.sidebar');
@@ -111,12 +137,15 @@ function closeImport() {
 
 
 function startSession(mode) {
+  state.questionPages = {}; state.reviewPage = null;
   const error = study.startSession(mode);
   if (error) { toast(error.message, error.tone); return; }
+  saveProgress();
   showSession();
 }
 function updateSelection(key) {
   if (!study.selectAnswer(key)) return;
+  saveProgress();
   const q = currentQuestion();
   // Keep option nodes mounted while selecting. Replacing the entire session
   // here repaints untouched options and loses the clicked button's focus.
@@ -142,11 +171,12 @@ function submitAnswer() {
     refreshSession();
   } catch (error) { toast(error.message, 'error'); }
 }
-function retryQuestion() { if (study.retryQuestion()) refreshSession(); }
+function retryQuestion() { if (study.retryQuestion()) { saveProgress(); refreshSession(); } }
 function moveQuestion(delta) { jumpQuestion(state.index + delta); }
 function jumpQuestion(index) {
   if (!study.jumpQuestion(index)) return;
-  if (state.mode === 'practice') saveProgress(state.progress);
+  delete state.questionPages[currentQuestion().kind];
+  saveProgress();
   refreshSession(true);
 }
 function startPaper(mode) {
@@ -159,11 +189,119 @@ function startPaper(mode) {
   settings.shuffleOptions = data.get('shuffleOptions') === 'on';
   try {
     if (mode === 'exam') study.startExam(settings); else study.startRandom(settings);
+    state.questionPages = {}; state.reviewPage = null;
+    saveProgress();
     showSession();
   } catch (error) { toast(error.message, 'error'); }
 }
 function startExam() { startPaper('exam'); }
 function startRandom() { startPaper('random'); }
+let backupPreview = null, backupBusy = false;
+function updateBackupDialog(values) {
+  if (!state.dialog || !['backup', 'backup-restore'].includes(state.dialog.type)) return;
+  Object.assign(state.dialog, values);
+  renderAppDialog();
+  if (!state.dialog.busy) dialogRoot.querySelector('[data-action="cancel-dialog"], [data-action="backup-home"]')?.focus({ preventScroll: true });
+}
+async function exportBackup() {
+  saveProgress();
+  backupBusy = true;
+  updateBackupDialog({ busy: true, status: '正在准备备份…', error: '' });
+  try {
+    const entries = await repository.exportData();
+    const text = window.ShitiBackup.stringify(entries, {
+      appearance: window.ShitiTheme.getPreference(), activeBankId: state.bank?.id || null,
+    });
+    const name = 'shiti-backup-' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19) + '.json';
+    if (window.ShitiFiles?.exportBackup) {
+      if (!window.ShitiFiles.exportBackup(text, name)) throw new Error('已有文件操作进行中，请稍后再试。');
+      updateBackupDialog({ status: '请选择备份文件的保存位置。' });
+    } else {
+      const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = url; link.download = name; document.body.appendChild(link); link.click(); link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+      window.ShitiBackupUI.exportFinished('saved', '备份文件已导出。');
+    }
+  } catch (error) {
+    backupBusy = false;
+    updateBackupDialog({ busy: false, status: '', error: error.message });
+  }
+}
+window.ShitiBackupUI = {
+  exportFinished(status, message) {
+    backupBusy = false;
+    updateBackupDialog({ busy: false, status: status === 'saved' ? '备份文件已保存。' : status === 'cancelled' ? '已取消保存。' : '',
+      error: status === 'error' ? String(message || '保存备份失败，请重试。') : '' });
+  },
+};
+async function readBackupFile(file) {
+  if (!file || state.dialog?.type !== 'backup' || backupBusy) return;
+  if (!/\.json$/i.test(file.name)) { updateBackupDialog({ error: '请选择拾题导出的 JSON 备份文件。' }); return; }
+  if (file.size > window.ShitiBackup.MAX_BYTES) { updateBackupDialog({ error: '备份文件不能超过 50 MB。' }); return; }
+  saveProgress();
+  backupBusy = true;
+  updateBackupDialog({ busy: true, status: '正在检查备份内容…', error: '' });
+  try {
+    const text = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error('读取备份文件失败，请重新选择。'));
+      reader.readAsText(file, 'UTF-8');
+    });
+    const parsed = await window.ShitiBackup.parse(text);
+    const current = new Set(state.banks.map(bank => bank.id));
+    backupPreview = parsed;
+    state.dialog = { type: 'backup-restore', fileName: file.name, bankCount: parsed.banks.length,
+      questionCount: parsed.banks.reduce((sum, entry) => sum + entry.bank.questions.length, 0),
+      duplicates: parsed.banks.filter(entry => current.has(entry.bank.id)).length, busy: false };
+    renderAppDialog();
+    dialogRoot.querySelector('[data-action="backup-home"]')?.focus({ preventScroll: true });
+  } catch (error) { updateBackupDialog({ busy: false, status: '', error: error.message }); }
+  finally { backupBusy = false; }
+}
+async function restoreBackup() {
+  if (!backupPreview || backupBusy) return;
+  const payload = backupPreview;
+  const overwrite = !!document.getElementById('backup-overwrite')?.checked;
+  state.dialog.overwrite = overwrite;
+  saveProgress();
+  backupBusy = true;
+  updateBackupDialog({ busy: true, error: '', status: '正在恢复备份，请稍候…' });
+  let committed = false;
+  try {
+    const result = await repository.restoreData(payload.banks, { overwrite });
+    committed = true;
+    // Once replacement is committed, no stale in-memory answer may overwrite it.
+    if (overwrite && payload.banks.some(entry => entry.bank.id === state.bank?.id)) study.clearBank();
+    backupPreview = null;
+    state.banks = await repository.listBanks();
+    const current = state.banks.find(bank => bank.id === state.bank?.id);
+    const preferred = state.banks.find(bank => bank.id === payload.preferences?.activeBankId);
+    const active = current || preferred || state.banks[0];
+    if (active) {
+      if (!await loadBank(active.id)) throw new Error('题库读取已中断。');
+    } else { study.clearBank(); render(); }
+    if (payload.preferences?.appearance) window.ShitiTheme.setPreference(payload.preferences.appearance);
+    // Loading can replace both the page and its controls. Keep the lock until
+    // it finishes so a new answer cannot be replaced by the restored snapshot.
+    state.dialog.busy = false; backupBusy = false;
+    closeAppDialog();
+    saveProgress();
+    toast(`恢复完成：新增 ${result.added} 个，替换 ${result.updated} 个，保留 ${result.skipped} 个重复题库。`);
+  } catch (error) {
+    if (committed) {
+      study.clearBank();
+      backupPreview = null;
+      state.dialog = { type: 'backup' };
+      render();
+    }
+    backupBusy = false;
+    updateBackupDialog({ busy: false, status: '', error: committed
+      ? '备份已恢复，读取题库失败，请重新打开拾题。' : error.message });
+  }
+}
+
 let dialogFocus = null;
 let dialogScroll = 0;
 function renderAppDialog() { dialogRoot.innerHTML = views.renderDialog(); }
@@ -183,14 +321,22 @@ function openAppDialog(dialog) {
   app.setAttribute('aria-hidden', 'true');
 }
 function closeAppDialog() {
-  if (!state.dialog) return;
+  if (!state.dialog || state.dialog.busy) return;
   state.dialog = null;
+  backupPreview = null;
   state.backPressAt = 0;
   dialogRoot.innerHTML = '';
   document.documentElement.classList.remove('ui-dialog-open');
   app.inert = false;
   app.removeAttribute('aria-hidden');
-  if (dialogFocus?.isConnected) dialogFocus.focus({ preventScroll: true });
+  const visible = element => {
+    if (!element?.isConnected) return false;
+    const rect = element.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.left < innerWidth;
+  };
+  const focusTarget = visible(dialogFocus) ? dialogFocus
+    : [...app.querySelectorAll('.mobile-menu, .topbar-upload')].find(visible);
+  focusTarget?.focus({ preventScroll: true });
   scrollTo({ top: dialogScroll, behavior: 'instant' });
   dialogFocus = null;
 }
@@ -232,8 +378,8 @@ function finishSession(confirmed = false, forceConfirmation = false) {
     return;
   }
   closeAppDialog();
-  const result = study.finishSession();
-  if (result.mode !== 'memorize') saveProgress(state.progress);
+  study.finishSession();
+  saveProgress();
   render(); scrollTo({ top: 0, behavior: 'instant' });
 }
 function updatePreview() {
@@ -267,6 +413,7 @@ function toggleBookmark() {
   saveProgress(state.progress); refreshSession(); toast(added ? '已加入收藏' : '已取消收藏');
 }
 async function selectBank(id) {
+  saveProgress();
   state.backPressAt = 0;
   try { state.loading = true; render(); await loadBank(id); }
   catch (err) { toast(err.message, 'error'); }
@@ -459,6 +606,7 @@ app.addEventListener('click', async event => {
   }
   if (action === 'select-bank') return selectBank(target.dataset.id);
   if (action === 'delete-bank') return deleteCurrentBank();
+  if (action === 'open-backup') { openAppDialog({ type: 'backup' }); return; }
   if (action === 'open-appearance') { openAppDialog({ type: 'appearance' }); return; }
   if (action === 'toggle-side') { const top = window.scrollY || 0; state.sideOpen = !state.sideOpen; state.backPressAt = 0; render(); scrollTo({ top, behavior: 'instant' }); return; }
   if (action === 'open-import') {
@@ -482,13 +630,55 @@ app.addEventListener('click', async event => {
   if (action === 'retry-question') return retryQuestion();
   if (action === 'prev-question') return moveQuestion(-1);
   if (action === 'next-question') return moveQuestion(1);
-  if (action === 'toggle-question-map') { state.questionMapOpen = !state.questionMapOpen; refreshSession(); return; }
+  if (action === 'toggle-question-map') { state.questionMapOpen = !state.questionMapOpen; saveProgress(); refreshSession(); return; }
+  if (action === 'map-page') {
+    state.questionPages[target.dataset.kind] = asInt(target.dataset.page);
+    const map = document.getElementById('session-question-map');
+    if (map) {
+      const top = window.scrollY || 0;
+      map.innerHTML = views.renderQuestionNav();
+      const candidates = Array.from(map.querySelectorAll('[data-action=map-page]')).filter(button => button.dataset.kind === target.dataset.kind && !button.disabled);
+      (candidates.find(button => button.textContent === target.textContent) || candidates[0])?.focus({ preventScroll: true });
+      scrollTo({ top, behavior: 'instant' });
+    }
+    return;
+  }
+  if (action === 'review-page') {
+    state.reviewPage = asInt(target.dataset.page);
+    const panel = document.querySelector('.review-pagination');
+    if (panel) {
+      const top = window.scrollY || 0;
+      panel.outerHTML = views.renderReviewNavigation();
+      const candidates = Array.from(document.querySelectorAll('[data-action=review-page]')).filter(button => !button.disabled);
+      (candidates.find(button => button.textContent === target.textContent) || candidates[0])?.focus({ preventScroll: true });
+      scrollTo({ top, behavior: 'instant' });
+    }
+    return;
+  }
   if (action === 'jump-question') return jumpQuestion(asInt(target.dataset.index));
   if (action === 'toggle-bookmark') return toggleBookmark();
   if (action === 'start-exam') return startExam();
   if (action === 'finish-session') return finishSession();
-  if (action === 'review-question') { state.reviewIndex = asInt(target.dataset.index); render(); document.querySelector('.review-heading')?.scrollIntoView({ behavior: 'smooth' }); return; }
-  if (action === 'prev-review' || action === 'next-review') { state.reviewIndex += action === 'next-review' ? 1 : -1; render(); document.querySelector('.review-heading')?.scrollIntoView({ behavior: 'smooth' }); }
+  if (action === 'review-question') { state.reviewIndex = asInt(target.dataset.index); state.reviewPage = null; render(); document.querySelector('.review-heading')?.scrollIntoView({ behavior: 'smooth' }); return; }
+  if (action === 'prev-review' || action === 'next-review') { state.reviewIndex += action === 'next-review' ? 1 : -1; state.reviewPage = null; render(); document.querySelector('.review-heading')?.scrollIntoView({ behavior: 'smooth' }); }
+});
+app.addEventListener('submit', event => {
+  const form = event.target;
+  if (!form.matches?.('[data-jump-kind], [data-review-jump]')) return;
+  event.preventDefault();
+  if (!form.reportValidity()) return;
+  const number = Number(new FormData(form).get('questionNumber'));
+  if (!Number.isInteger(number) || number < 1) return;
+  if (form.hasAttribute('data-review-jump')) {
+    if (!state.examResult || number > state.examResult.questions.length) return;
+    state.reviewIndex = number - 1; state.reviewPage = null; render();
+    document.querySelector('.review-heading')?.scrollIntoView({ block: 'start', behavior: 'instant' });
+  } else {
+    const kind = form.dataset.jumpKind;
+    let count = 0;
+    const index = state.sessionQuestions.findIndex(question => question.kind === kind && ++count === number);
+    if (index >= 0) jumpQuestion(index);
+  }
 });
 app.addEventListener('input', event => {
   if (event.target.closest('#exam-form')) updatePreview();
@@ -503,6 +693,11 @@ dialogRoot.addEventListener('click', async event => {
   const target = event.target.closest('[data-action]');
   const action = target?.dataset.action;
   if (!state.dialog) return;
+  if (state.dialog.busy) return;
+  if (action === 'export-backup') { await exportBackup(); return; }
+  if (action === 'choose-backup') { document.getElementById('backup-file-input')?.click(); return; }
+  if (action === 'restore-backup') { await restoreBackup(); return; }
+  if (action === 'backup-home') { backupPreview = null; state.dialog = { type: 'backup' }; renderAppDialog(); dialogRoot.querySelector('[data-action=cancel-dialog]')?.focus({ preventScroll: true }); return; }
   if (action === 'set-appearance' && state.dialog.type === 'appearance') {
     const theme = target.dataset.theme;
     if (!appearanceOptions.some(option => option.value === theme)) return;
@@ -521,6 +716,10 @@ dialogRoot.addEventListener('click', async event => {
       document.querySelector('#upload-zone')?.focus({ preventScroll: true });
     }
   } else if (action === 'cancel-dialog' || event.target.classList.contains('ui-backdrop')) closeAppDialog();
+});
+dialogRoot.addEventListener('change', event => {
+  if (event.target.id === 'backup-file-input') readBackupFile(event.target.files[0]);
+  if (event.target.id === 'backup-overwrite' && state.dialog) state.dialog.overwrite = event.target.checked;
 });
 dialogRoot.addEventListener('submit', event => {
   if (event.target.id !== 'rename-bank-form') return;
@@ -586,4 +785,8 @@ app.addEventListener('touchend', event => {
 }, { passive: true });
 app.addEventListener('touchcancel', () => { swipeStart = null; }, { passive: true });
 
+// Checkpoint each user change above; lifecycle events are an extra flush, not
+// the only chance to save before Android terminates the process.
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveProgress(); });
+window.addEventListener?.('pagehide', () => saveProgress());
 boot();
